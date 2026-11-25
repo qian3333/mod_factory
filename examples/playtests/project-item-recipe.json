@@ -1,0 +1,33 @@
+{
+  "case_id": "project-item-recipe",
+  "input": {
+    "request": "新增一种不可食用的普通物品，叫「四条腿鱼木雕」，用我提供的图标。威利的鱼店每个卖 100 金，玩家把它放进出货箱每个能得 40 金。玩家默认学会「雕刻四条腿鱼」配方，用 4 份木材和 3 份树液一次做出 2 个同款木雕。",
+    "files": ["assets/four-legged-fish.png"]
+  },
+  "expect": {
+    "object": {
+      "display_name": "四条腿鱼木雕",
+      "sell_price": 40,
+      "edibility": -300,
+      "icon_source": "input.files[0]"
+    },
+    "shop": {
+      "id": "FishShop",
+      "price": 100,
+      "item_ref": "object",
+      "matching_rows": 1
+    },
+    "recipe": {
+      "display_name": "雕刻四条腿鱼",
+      "ingredients": {"388": 4, "92": 3},
+      "unlock": "default",
+      "output_ref": "object",
+      "output_count": 2
+    },
+    "build": {
+      "zip_count": 1,
+      "content_packs_in_zip": 1,
+      "game_checks_before_play": "pending"
+    }
+  }
+}

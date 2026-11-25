@@ -1,0 +1,29 @@
+---
+name: stardew-objects
+description: 为星露谷物语 1.6 新增普通物品，指定文本、售价、图标和可食用属性。
+---
+
+# 新增物品
+
+使用 `Action: EditData` 编辑 `Target: Data/Objects`。
+在同一个 `Entries` 对象中登记全部物品。每件物品使用不带类型前缀的物品 ID 作为键。
+单件方案从 `identity` 读取物品字段。多件方案从 `item_assets` 读取每件物品的 `item_id`、`texture` 和 `icon`。
+
+每张贴图使用一个 `Action: Load` 补丁。`Target` 取自 `texture`。`FromFile` 取自 `icon`。
+物品的 `Texture` 与贴图补丁的 `Target` 使用同一个名字。
+
+| 字段 | 值 |
+|---|---|
+| `Name` | 对应的 `item_id` |
+| `DisplayName` | `item.name` |
+| `Description` | `item.description` |
+| `Type` | `Basic` |
+| `Category` | 整数 `0` |
+| `Price` | `item.sell_price` |
+| `Edibility` | `item.edibility`。`-300` 表示不可食用。 |
+| `Texture` | 对应的 `texture` |
+| `SpriteIndex` | 整数 `0`。素材是一张独立的 16×16 PNG。 |
+
+其他数据引用物品时，使用带类型前缀的 ID。普通物品使用 `(O)` 前缀。
+
+[物品字段](https://stardewvalleywiki.com/Modding:Objects) · [物品 ID 与自定义示例](https://stardewvalleywiki.com/Modding:Items)

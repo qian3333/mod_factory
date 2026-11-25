@@ -1,0 +1,114 @@
+{
+  "1": {
+    "module": "item",
+    "mod_id": "Playtest.FourLegFish",
+    "request": "01-shop",
+    "icon": "four-legged-fish.png",
+    "expect": {
+      "name": "四条腿鱼",
+      "shop_id": "FishShop",
+      "shop_price": 100,
+      "sell_price": 40,
+      "edibility": -300
+    }
+  },
+  "2": {
+    "module": "recipe",
+    "mod_id": "Playtest.NightTorch",
+    "request": "02-recipe",
+    "expect": {
+      "name": "巡夜火把",
+      "ingredients": {
+        "92": 3,
+        "388": 4
+      },
+      "output_id": "93",
+      "output_count": 2,
+      "unlock": {
+        "type": "default"
+      }
+    }
+  },
+  "3": {
+    "module": "npc",
+    "mod_id": "Playtest.TideSurveyor",
+    "request": "03-npc",
+    "assets": {
+      "sprite": "alan-walk.png",
+      "portrait": "alan-portrait.png"
+    },
+    "expect": {
+      "name": "阿澜",
+      "birth_season": "Summer",
+      "birth_day": 17,
+      "home_x": 4,
+      "home_y": 5,
+      "greeting": "等雾散了，我带你认潮线。"
+    }
+  },
+  "4": {
+    "module": "quest",
+    "mod_id": "Playtest.TideGauge",
+    "request": "04-quest",
+    "expect": {
+      "name": "修补潮位尺",
+      "season": "Spring",
+      "day": 4,
+      "npc": "Robin",
+      "item_id": "390",
+      "count": 3,
+      "reward": 185,
+      "objective": "把三块石头交给罗宾。",
+      "thanks": "这下潮位尺能站稳了。"
+    }
+  },
+  "5": {
+    "module": "map",
+    "mod_id": "Playtest.TideRoom",
+    "request": "05-map",
+    "assets": {
+      "map": "tide-room.tmx",
+      "tiles": "tiles.png"
+    },
+    "expect": {
+      "name": "潮痕石室",
+      "gate": "Town",
+      "gate_x": 29,
+      "gate_y": 67,
+      "return_x": 29,
+      "return_y": 68,
+      "arrive_x": 3,
+      "arrive_y": 5,
+      "exit_x": 3,
+      "exit_y": 6
+    }
+  },
+  "6": {
+    "module": "dungeon",
+    "mod_id": "Playtest.TideTrial",
+    "request": "06-dungeon",
+    "assets": {
+      "map": "tide-room.tmx",
+      "tiles": "tiles.png"
+    },
+    "expect": {
+      "name": "潮痕试炼",
+      "gate": "Town",
+      "gate_x": 29,
+      "gate_y": 67,
+      "return_x": 29,
+      "return_y": 68,
+      "arrive_x": 3,
+      "arrive_y": 5,
+      "exit_x": 3,
+      "exit_y": 6,
+      "spawn_x": 8,
+      "spawn_y": 3,
+      "health": 32,
+      "damage": 4,
+      "experience": 6,
+      "loot_id": "390",
+      "reward": 175
+    }
+  }
+}

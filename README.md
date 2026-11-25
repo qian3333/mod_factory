@@ -1,0 +1,194 @@
+# 星露谷模组 Harness
+
+首次试玩可以从六个用例开始。每例附有需求、所需素材和游戏内验收步骤。 [由简到繁的六个试玩用例](examples/playtests/README.md)
+
+从自然语言需求生成星露谷物语模组。项目包含 34 个首版内容模块。按模块查看生成范围、素材、依赖和游戏内验收项。 [模块清单](docs/MODULES.md) · [待办](TODO.md)
+
+模型先阅读[星露谷世界概述](context/stardew-valley.md)并拆解需求。它从当前模块注册的 Skill 目录中选择相关 Skill。规划阶段结合 Skill 与模块的支持范围生成方案。数据型模块按方案编译补丁。物品、皮肤和原制作配方继续使用模型制作补丁。程序检查方案、素材与补丁，再输出 ZIP。
+
+## 准备
+
+- 使用 Python 3.11 或更新版本。程序只使用标准库。以下命令通过 `uv` 启动 Python。如果终端能调用 `python`，可直接使用它。
+- 准备一个支持 `/chat/completions` 的文本模型。Base URL 使用模型服务提供的 API 路径，例如以 `/v1` 结尾。
+- 本项目生成的内容包声明最低版本为 SMAPI 4.4.0 和 Content Patcher 2.9.0。SMAPI 4.4.0 需要 Windows 版星露谷物语 1.6.14 或更高版本。安装其他版本时，请同时满足该版本及所用框架的游戏版本要求。 [SMAPI 4.4.0 发布说明](https://github.com/Pathoschild/SMAPI/releases/tag/4.4.0) · [Content Patcher 作者安装指南](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/README.md#install)
+
+在项目根目录使用 `config.json`。填写模型服务的地址、API Key 和模型名。文件缺失时，按下面的格式补上。
+
+```json
+{
+  "url": "https://<服务地址>/v1",
+  "apikey": "<你的 API Key>",
+  "model": "<模型名称>"
+}
+```
+
+打开 PowerShell。进入项目根目录并测试连接。
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory probe
+```
+
+`config.json` 是 Git 忽略的本地文件。`--base-url`、`--model` 和 `MOD_FACTORY_*` 环境变量优先于文件内的值。工作台通过 HTTP 请求头发送 Key。运行记录保存需求、提示词和模型输出。请将含私有内容的运行记录留在本机。
+
+## 在同一项目中调度多个模块
+
+在仓库根目录打开 PowerShell。下例读取组合用例的原始需求，使用已配置的文本模型规划任务，并导入现有图标。首次运行使用一个新目录。
+
+```powershell
+$Project = '.\runs\carving-project'
+$Case = Get-Content -Raw -Encoding UTF8 '.\examples\playtests\project-item-recipe.json' | ConvertFrom-Json
+uv --no-cache run --offline python -X utf8 -m mod_factory project new --project $Project --mod-id Demo.Carving --request $Case.input.request --asset 'icon=.\examples\playtests\assets\four-legged-fish.png'
+uv --no-cache run --offline python -X utf8 -m mod_factory project status --project $Project
+```
+
+模型读取世界概述和全部模块的职责。程序先检查需求归属、依赖类型、写入条目、文件冲突和依赖环。每个任务在独立进程中运行。配方可通过 `output_id: {"from":"物品任务ID"}` 引用同包的新物品。查看单个模块的声明可运行 `python -m mod_factory modules --module recipe`。
+
+要生成既能在海滩钓到、又能在威利店里买到的四条腿鱼，用 `fish` 创建鱼种，用 `shop` 引用该鱼。示例提供同一份需求的模型入口和离线复现命令。[四条腿鱼组合用例](examples/playtests/README.md#四条腿鱼既能买又能钓)
+
+| 项目状态或提示 | 怎样继续 |
+|---|---|
+| 缺素材 | 按状态中的别名执行 `python -m mod_factory project asset --project $Project --asset 'icon=本地图标路径'`，然后执行 `project resume`。 |
+| 规划器提出问题 | 执行 `python -m mod_factory project answer --project $Project --text '你的回答'`，再执行 `project resume`。 |
+| 某任务失败或中断 | 修复状态中指出的问题。用实际任务 ID 执行 `python -m mod_factory project resume --project $Project --retry 任务ID`。单纯运行 `resume` 会保留耗尽的尝试。 |
+| 模型配置或服务故障 | 服务恢复且退避时间结束后，执行 `python -m mod_factory project resume --project $Project --retry '@service'`。规划输出修复次数耗尽时可用 `--retry '@plan'`。 |
+| 已构建 | 从 `release.zip` 字段找到 ZIP。从项目目录打开该相对路径。游戏验收状态初始为 `pending`。 |
+
+完整的继续命令为 `python -m mod_factory project resume --project $Project`。若使用 uv，在命令前加 `uv --no-cache run --offline`。`--offline` 仅约束 uv，模型阶段仍连接配置的服务。服务请求超时由 `--timeout` 控制。每个任务尝试的总时限由 `--task-timeout` 控制，默认 600 秒。
+
+`project.json` 保存分工、素材绑定、每次尝试和阻塞原因。`attempts` 保存检查过的产物和模型调用。`releases` 保存通过静态检查的组合包。可用 `--plan 本地方案.json` 导入自己的分工，派工检查与模型方案相同。修改已确定的玩法分工时创建新项目。当前项目按文件和具体补丁条目检查冲突，遇到重叠写入会报告双方任务。[模块职责](docs/MODULES.md) · [调度与故障验收](docs/PROJECT_WORKFLOW.md)
+
+## 生成和修改模组
+
+`create` 默认使用 `item`。一个模组可以包含多件物品。物品可上架到皮埃尔的杂货店、星之果实餐吧、玛妮的牧场或威利的鱼店。也可以只注册物品，供后续配方或任务引用。
+
+验收时，提前准备 16×16 非交错 PNG。下列命令以当前目录中的 PNG 为例。文本模型生成方案和补丁，程序把传入的图片打进模组包。
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.MoonCandy --request-file .\examples\moon-candy.txt --icon .\moon-candy.png
+```
+
+仓库内已准备好「四条腿鱼」的需求和 PNG。下面的命令将它加到威利的鱼店，并约束购买价为 100 金。
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.FourLeggedFish --request-file .\examples\four-legged-fish.txt --icon .\examples\four-legged-fish.png --require shop_price=100
+```
+
+### 多物品与价格约束
+
+运行三物品示例。月露糖和金萤果分店上架。银叶仅注册。每件物品使用自己的 ID 和图标。商品购买价与玩家卖出价分别保存。 [物品数据](https://stardewvalleywiki.com/Modding:Objects) · [商店数据](https://stardewvalleywiki.com/Modding:Shops)
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.MoonShop --request-file .\examples\moon-shop-pack.txt --item-icon 'moon_candy=.\moon-candy.png' --item-icon 'golden_fruit=.\golden-fruit.png' --item-icon 'silver_leaf=.\silver-leaf.png' --require moon_candy.shop_price=180 --require golden_fruit.shop_price=240
+```
+
+重复使用 `--item-icon`，给每件物品导入一张 PNG。命令中的键与 `plan.json` 内 `item.entries` 的键一致。
+
+模型从原文提取明确的固定价格，并记录对应的物品和引用。程序检查方案是否符合拆解出的价格。用 `--require shop_price=180` 给单件设置硬约束。多件使用 `--require 物品键.字段=值`。可选字段为 `shop_price` 和 `sell_price`。同一物品的同一字段优先使用显式约束。
+
+程序打印运行目录及 ZIP 路径。`intent.json` 保存目标、约束、价格和 Skill 入选理由。`plan.json` 保存设计方案。`calls` 保存每次调用的提示词、Skill、模型输出和检查结果。`trace.jsonl` 保存各阶段的状态。`report.json` 保存构建结果、各阶段加载的 Skill 和产物哈希值。
+
+用 `--module skin` 生成金枪鱼换肤。导入的皮肤图标须为 16×16、8 位 RGB 或 RGBA 非交错 PNG。程序只接受一个 `EditImage` 补丁，坐标必须落在金枪鱼的贴图区域。 [Content Patcher 贴图示例](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide.md#actions)
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory create --module skin --mod-id Demo.TunaSkin --request-file .\examples\tuna-skin.txt --icon .\tuna.png
+```
+
+用 `--module recipe` 新增一条制作菜单配方。材料和产物从模块提供的原版物品表选择。解锁可用默认规则或技能等级。产物使用原版图标，运行时省略图片参数。示例消耗 5 个木材和 2 个树液，产出 2 个原版火把。 [支持的物品表](mod_factory/modules/recipe.py) · [配方数据文档](https://stardewvalleywiki.com/Modding:Recipe_data)
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory create --module recipe --mod-id Demo.ResinTorch --request-file .\examples\resin-torch-recipe.txt
+```
+
+把 `$ModRun` 设为 `create` 输出的运行目录。运行下面的命令，只修改商店购买价。程序会保留原运行和原图标。新运行的 `changes.diff` 显示 JSON 差异。
+
+```powershell
+$ModRun = '.\runs\run-替换为实际目录'
+uv --no-cache run python -X utf8 -m mod_factory revise --from-run $ModRun --allow shop_price --request-file .\examples\revise-price.txt
+```
+
+多件模组还要用 `--entry` 选择目标物品。下面的命令只修改月露糖的购买价。程序保留所有物品 ID 和图标。
+
+```powershell
+uv --no-cache run python -X utf8 -m mod_factory revise --from-run $ModRun --entry moon_candy --allow shop_price --request-file .\examples\revise-price.txt
+```
+
+## 把生成的 ZIP 装进游戏
+
+拿到成品后，可以直接在游戏电脑上安装。以下目录名取自试玩用例。
+
+1. 安装与游戏版本兼容的 SMAPI。Windows 用户运行安装包里的 `install on Windows.bat`。 [Windows 安装指南](https://stardewvalleywiki.com/Modding:Installing_SMAPI_on_Windows)
+2. 将 Content Patcher 解压到游戏目录的 `Mods` 文件夹。四条腿鱼、巡夜火把和阿澜使用这个框架。 [Content Patcher 作者安装指南](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/README.md#install)
+3. 解压要试玩的成品 ZIP，把里面的模组文件夹放入 `Mods`。例如，鱼包安装后的文件路径是 `Mods/[CP] Playtest.FourLegFish/manifest.json`。同级还有 `content.json` 和 `assets`。 [SMAPI 玩家安装指南](https://stardewvalleywiki.com/Modding:Player_Guide/Getting_Started#Install_mods)
+4. 安装潮痕试炼时，额外安装 Farm Type Manager 1.23.0 或更高版本、BETAS 3.3.4 或更高版本。将地牢 ZIP 中的 `[CP] Playtest.TideTrial` 和 `[FTM] Playtest.TideTrial` 两个目录都放入 `Mods`。前者提供地图与奖励，后者提供刷怪配置。 [FTM 内容包文档](https://github.com/Esca-MMC/FarmTypeManager#content-packs) · [BETAS 击杀触发文档](https://stardew.button.gay/docs/betas/triggers#monsterkilled)
+5. 在游戏目录运行 `StardewModdingAPI.exe`，打开测试存档。查看 SMAPI 启动日志，确认所需框架和内容包已加载。地牢应能看到两个内容包分别由 Content Patcher 和 Farm Type Manager 加载。
+
+以四条腿鱼为例，在 SMAPI 控制台逐行输入以下命令。检查第一条命令列出的补丁状态。在两份导出文件里搜索 `Playtest.FourLegFish_Item`，核对物品基础售价 40、威利鱼店购买价 100。最后到威利的柜台实际买一条，检查钱包和背包。 [Content Patcher 调试命令](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide/troubleshooting.md#patch-commands)
+
+```text
+patch summary Playtest.FourLegFish
+patch export Data/Objects
+patch export Data/Shops
+```
+
+作者提供了适用于 `manifest.json` 和 Content Patcher `content.json` 的 JSON Schema。可用这些规则检查文件结构。FTM 的 `content.json` 使用 FTM 自己的格式。游戏内效果需要通过 SMAPI 加载、数据导出和试玩确认。 [SMAPI 校验规则](https://github.com/Pathoschild/SMAPI/blob/develop/docs/technical/web.md#using-a-schema-file-directly) · [Content Patcher 作者对验证范围的说明](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide/troubleshooting.md#schema-validator)
+
+## 游戏内验收
+
+给 `launch` 提供产物目录、游戏目录和已有的 Content Patcher 安装目录。程序通过 `SMAPI_MODS_PATH` 使用独立的模组目录。启动后请选择测试存档。SMAPI 的模组目录和存档目录是独立设置。 [SMAPI 模组目录文档](https://stardewvalleywiki.com/Modding:Player_Guide/Getting_Started#Can_I_have_different_mod_groups?)
+
+```powershell
+$GameDir = 'C:\路径\Stardew Valley'
+$ContentPatcherDir = Join-Path $GameDir 'Mods\ContentPatcher'
+uv --no-cache run python -X utf8 -m mod_factory launch --run $ModRun --game-dir $GameDir --content-patcher-dir $ContentPatcherDir
+```
+
+### 物品模块
+
+1. 打开测试存档。用终端打印的 `patch summary` 命令检查补丁。
+2. 在控制台运行 `patch export Data/Objects` 和 `patch export Data/Shops`。记下控制台打印的导出路径。
+3. 到各目标商店检查图标和价格。购买本次上架的物品。检查背包中的物品。
+4. 退出游戏。把这次导出的两个文件和购买结果传给 `record-game`。 [Content Patcher 调试指南](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide/troubleshooting.md)
+
+```powershell
+$ObjectsExport = 'C:\路径\替换为本次物品数据导出文件.json'
+$ShopsExport = 'C:\路径\替换为本次商店数据导出文件.json'
+uv --no-cache run python -X utf8 -m mod_factory record-game --run $ModRun --objects $ObjectsExport --shops $ShopsExport --purchase passed
+```
+
+购买失败用 `--purchase failed`。尚未购买时省略该参数。仅注册的物品通过导出数据检查。
+
+### 皮肤模块
+
+1. 启动皮肤模组的运行目录。打开测试存档。运行终端打印的 `patch summary` 命令。
+2. 在控制台运行 `patch export Maps/springobjects`。记下导出的 PNG 路径。
+3. 在游戏里查看金枪鱼的物品图标。退出游戏后，提交导出的 PNG 和人工外观结果。
+
+```powershell
+$TextureExport = 'C:\路径\替换为本次导出的贴图.png'
+uv --no-cache run python -X utf8 -m mod_factory record-game --run $ModRun --texture $TextureExport --appearance passed
+```
+
+程序比较导出贴图中目标区域的像素和包内 PNG。人工外观未验收时，省略 `--appearance`。`game-tests` 子目录保存游戏验收报告及导出数据副本。构建报告记录静态检查。
+
+### 制作配方模块
+
+1. 用配方运行目录启动游戏。打开测试存档。走到符合解锁条件的游戏日或技能等级。默认配方在一天开始时学习。技能配方在对应的升级界面学习。 [配方解锁条件](https://stardewvalleywiki.com/Modding:Recipe_data#Unlock_conditions)
+2. 先用不足的材料检查制作被阻止。备齐材料后制作一次。检查扣除数量和产物数量。
+3. 在 SMAPI 控制台运行 `patch export Data/CraftingRecipes`。记下导出路径。退出游戏后提交导出文件和制作结果。
+
+```powershell
+$RecipesExport = 'C:\路径\替换为本次配方数据导出文件.json'
+uv --no-cache run python -X utf8 -m mod_factory record-game --run $ModRun --recipes $RecipesExport --craft passed
+```
+
+## 开发检查
+
+```powershell
+uv --no-cache run python -X utf8 -m unittest discover -s tests -v
+```
+
+测试使用模拟模型响应，覆盖价格约束、多物品 PNG 导入、单物品修改、旧运行兼容、皮肤像素和制作配方。设置 `MOD_FACTORY_TEST_LOOPBACK=1` 可改用本机 HTTP 模拟服务。真实模型和游戏仍需独立验收。
+
+`mod_factory/modules` 注册内容模块。每个模块提供方案字段、提示词和技能、补丁检查规则及游戏验收方式。`mod_factory/runner.py` 负责共用的模型调用、修复、打包和运行记录。旧运行报告默认走 `item`。商店技能参考了社区 Wiki 和公开模组。 [物品文档](https://stardewvalleywiki.com/Modding:Objects) · [商店示例](https://stardewvalleywiki.com/Modding:Shops#Examples) · [Pets Enhanced Mod 内容包](https://github.com/SunkenLace/PetsEnhancedMod/blob/main/Pets%20Enhanced%20Mod/%5BContent%20Patcher%5D%20Pets%20Enhanced%20Assets/content.json)
+
+添加已有模块可用的 Skill 时，在 `skills/<id>/SKILL.md` 写入 `name` 和单行 `description`，再在模块的 `SKILL_CANDIDATES` 注册 ID。需求拆解阶段只接收目录与描述。模块基础规则通过 `CORE_SKILLS` 加入规划阶段。制作阶段还会加载内容包规则，并按方案补齐商品上架规则。

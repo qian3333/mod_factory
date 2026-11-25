@@ -1,0 +1,30 @@
+{
+  "tasks": [
+    {
+      "id": "purple_fish",
+      "module": "fish",
+      "goals": ["新增「四条腿鱼」，使用随附的紫色四足鱼图标。夏季雨天在海滩用普通鱼竿可钓，时段为 9:00 至 16:00，难度 40，地点条目的概率设为 40%，基础出货价 40 金。"],
+      "spec": {
+        "name": "四条腿鱼",
+        "description": "一条长着四条小腿的紫色海鱼。",
+        "location": "Beach", "season": "Summer", "weather": "rainy",
+        "start": 900, "end": 1600, "difficulty": 40, "chance": 40, "price": 40
+      },
+      "assets": {"icon": "icon"},
+      "depends_on": []
+    },
+    {
+      "id": "willy_stock",
+      "module": "shop",
+      "goals": ["威利的鱼店在每个营业日出售同一种鱼，每条 100 金，不限量。"],
+      "spec": {
+        "name": "四条腿鱼", "description": "威利出售四条腿鱼。",
+        "shop": "FishShop", "item_id": {"from": "purple_fish"},
+        "price": 100, "day": null, "stock": null
+      },
+      "assets": {},
+      "depends_on": []
+    }
+  ],
+  "uncovered": []
+}
