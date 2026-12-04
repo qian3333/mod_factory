@@ -14,6 +14,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from mod_factory.__main__ import main
+from mod_factory.content import check_plan
 from mod_factory.icons import chunk, placeholder, render_icon, SIGNATURE, validate_icon
 from mod_factory.modules import MODULES
 from mod_factory.modules.defined import DefinedModule
@@ -35,6 +36,9 @@ RECIPE = {
     "unlock": {"type": "default"},
 }
 RECIPE_ROW = "92 2 388 5/Home/93 2/false/default/松脂火把"
+TORCH_CONDITIONS = {"goals": [{"goal": "g1", "checks": [], "unverified": [
+    {"quote": "不改动原版火把配方", "reason": "原版配方的内容须与游戏数据对照。"},
+]}]}
 BATCH_ID = "Demo.MoonShop"
 BATCH = {
     "name": "月光小铺", "description": "三件原创物品。",
@@ -51,10 +55,13 @@ def plan(item):
 
 
 def intent(*prices, goal="新增月露糖。", skills=()):
-    return {
-        "goals": [goal], "requirements": [], "preferences": [], "ambiguities": [], "prices": list(prices),
-        "skill_matches": [{"id": name, "reason": reason} for name, reason in skills],
-    }
+    def reply(context):
+        module = context["module"]
+        matches = skills or [(MODULES[module].CORE_SKILLS[0], goal)]
+        return {"goals": [{"quote": context["request"], "meaning": goal, "kind": "implement", "module": module,
+                           "skills": [{"id": name, "reason": reason} for name, reason in matches], "query": ""}],
+                "requirements": [], "preferences": [], "prices": list(prices)}
+    return reply
 
 
 def price(field, value, evidence, entry=None):
@@ -173,6 +180,8 @@ class ModelReplies:
     def response(self, path, authorization, payload):
         self.calls.append((path, authorization, json.loads(payload)))
         reply = next(self.replies)
+        if callable(reply):
+            reply = reply(json.loads(self.calls[-1][2]["messages"][1]["content"]))
         content = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
         return json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}).encode()
 
@@ -203,7 +212,8 @@ class HarnessTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        environment = patch.dict(os.environ, {"MOD_FACTORY_API_KEY": "fixture-key-do-not-log", "NO_PROXY": "127.0.0.1"})
+        environment = patch.dict(os.environ, {"MOD_FACTORY_API_KEY": "fixture-key-do-not-log", "NO_PROXY": "127.0.0.1",
+                                              "MOD_FACTORY_WIKI_DIR": str(self.root / "empty-wiki")})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -270,7 +280,17 @@ class HarnessTest(unittest.TestCase):
         run = next((self.root / "fish").glob("run-*"))
         report = read_json(run / "report.json")
         self.assertEqual(report["item"], fish)
-        self.assertEqual(read_json(run / "intent.json"), request_intent)
+        evidence = read_json(run / report["wiki"]["record"])
+        first_input = json.loads(model.calls[2][2]["messages"][1]["content"])
+        self.assertNotIn("wiki_evidence", first_input)
+        plan_input = json.loads(model.calls[3][2]["messages"][1]["content"])
+        author_input = json.loads(model.calls[4][2]["messages"][1]["content"])
+        self.assertEqual(plan_input["wiki_evidence"], {k: v for k, v in evidence.items() if k != "gameplay_conditions"})
+        self.assertEqual(plan_input["gameplay_conditions"], {"checks": [], "unverified": []})
+        self.assertEqual(author_input["wiki_evidence"], evidence)
+        self.assertEqual(evidence["gameplay_conditions"]["status"], "not_applicable")
+        self.assertEqual(evidence["goals"][0]["decision"], "skill_only")
+        self.assertEqual(read_json(run / "intent.json"), request_intent(first_input))
         self.assertEqual(report["price_requirements"], [{"entry": None, "field": "shop_price", "value": 100, "source": "explicit"}])
         for index in (2, 3):
             self.assertIn("星露谷物语 1.6 世界概述", model.calls[index][2]["messages"][0]["content"])
@@ -278,11 +298,12 @@ class HarnessTest(unittest.TestCase):
         lookup = json.loads(model.calls[2][2]["messages"][1]["content"])["skill_catalog"]
         self.assertEqual(set(lookup), {"stardew-objects", "stardew-shops"})
         self.assertIn("Data/Shops", lookup["stardew-shops"])
-        self.assertNotIn("# 商店上架", model.calls[2][2]["messages"][0]["content"])
+        self.assertIn("# 商店上架", model.calls[2][2]["messages"][0]["content"])
         self.assertIn("# 商店上架", model.calls[3][2]["messages"][0]["content"])
-        self.assertEqual(json.loads(model.calls[3][2]["messages"][1]["content"])["intent"], request_intent)
+        self.assertEqual(json.loads(model.calls[3][2]["messages"][1]["content"])["intent"]["prices"],
+                         request_intent(first_input)["prices"])
         self.assertEqual(report["skills"], {
-            "matched": request_intent["skill_matches"], "plan": ["stardew-objects", "stardew-shops"],
+            "matched": request_intent(first_input)["goals"][0]["skills"], "plan": ["stardew-objects", "stardew-shops"],
             "author": ["content-patcher", "stardew-objects", "stardew-shops"],
         })
         self.assertNotIn("local-config-fixture-key", (run / "calls" / "001.json").read_text(encoding="utf-8"))
@@ -354,6 +375,19 @@ class HarnessTest(unittest.TestCase):
         reports = [read_json(path) for path in (run / "game-tests").glob("evidence-*/game-report.json")]
         self.assertEqual({result["game_data"] for result in reports}, {"passed", "failed"})
         self.assertEqual(read_json(run / "report.json")["checks"]["game_data"], "pending")
+        (run / report["zip"]).write_bytes(b"truncated")
+        self.invoke("launch", "--run", run, "--game-dir", game, "--content-patcher-dir", patcher, "--prepare-only", expected=1)
+        self.invoke("record-game", "--run", run, "--objects", objects, "--shops", shops, expected=1)
+        self.assertEqual(len(list((run / "game-tests").glob("test-*"))), 1)
+        self.assertEqual(len(list((run / "game-tests").glob("evidence-*"))), 2)
+
+    def test_interrupted_zip_write_never_publishes_a_partial_archive(self):
+        self.start_provider(intent(), plan(ITEM), model_output())
+        with patch("mod_factory.runner.ZipFile.write", side_effect=OSError("写入中断")):
+            run = self.create(expected=1)
+        report = read_json(run / "report.json")
+        self.assertEqual((report["status"], report["message"]), ("failed", "写入中断"))
+        self.assertFalse(list(run.glob("*.zip")))
 
     def test_retries_exhausted_never_package(self):
         self.start_provider(intent(), plan(ITEM), model_output(icon="../outside.png"), model_output(icon="../outside.png"))
@@ -389,7 +423,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(report["price_requirements"], [{"entry": None, "field": "shop_price", "value": 180, "source": "request"}])
         first_issues = "\n".join(read_json(run / "calls" / "001.json")["issues"])
         self.assertIn("原文", first_issues)
-        self.assertIn("skill_matches[0].id", first_issues)
+        self.assertIn("goals[0].skills[0].id", first_issues)
         self.assertIn("180", read_json(run / "calls" / "003.json")["issues"][0])
         self.assertEqual(len(model.calls), 4)
         self.assertFalse(list(run.glob("*.zip")))
@@ -521,7 +555,7 @@ class HarnessTest(unittest.TestCase):
                                skills=(("stardew-crafting-recipes", "生成制作菜单配方。"),))
         invalid = {**RECIPE, "ingredients": {"NonexistentObject": 5}}
         bad_row = RECIPE_ROW.replace("93 2", "93 1")
-        model = self.start_provider(recipe_intent, {"status": "ready", "recipe": invalid},
+        model = self.start_provider(recipe_intent, TORCH_CONDITIONS, {"status": "ready", "recipe": invalid},
                                     {"status": "ready", "recipe": RECIPE}, recipe_output(bad_row), recipe_output(RECIPE_ROW))
         args = [*self.api, "--module", "recipe", "--mod-id", RECIPE_MOD_ID,
                 "--request-file", "examples/resin-torch-recipe.txt", "--output", self.root / "recipe"]
@@ -534,8 +568,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(report["checks"], {"static": "passed", "game_data": "pending", "craft": "pending"})
         self.assertEqual(report["icon_source"], "none")
         self.assertEqual(report["asset_sources"], {})
-        self.assertIn("NonexistentObject", read_json(run / "calls" / "002.json")["issues"][0])
-        self.assertIn("93 2", read_json(run / "calls" / "004.json")["issues"][0])
+        self.assertIn("NonexistentObject", read_json(run / "calls" / "003.json")["issues"][0])
+        self.assertIn("93 2", read_json(run / "calls" / "005.json")["issues"][0])
         self.assertEqual(report["skills"]["author"], ["content-patcher", "stardew-crafting-recipes"])
         with ZipFile(run / report["zip"]) as archive:
             root = f"[CP] {RECIPE_MOD_ID}/"
@@ -563,7 +597,7 @@ class HarnessTest(unittest.TestCase):
         recipe_intent = intent(goal="添加制作松脂火把的配方。")
         unlocked = {**RECIPE, "unlock": {"type": "skill", "skill": "Foraging", "level": 2}}
         bad_level = {**unlocked, "unlock": {**unlocked["unlock"], "level": 0}}
-        self.start_provider(recipe_intent, {"status": "ready", "recipe": RECIPE}, recipe_output(RECIPE_ROW),
+        self.start_provider(recipe_intent, TORCH_CONDITIONS, {"status": "ready", "recipe": RECIPE}, recipe_output(RECIPE_ROW),
                             intent(goal="改为采集 2 级解锁。"), {"status": "ready", "recipe": bad_level},
                             {"status": "ready", "recipe": unlocked},
                             recipe_output(RECIPE_ROW.replace("default", "s Foraging 2"), version="0.1.1"))
@@ -584,11 +618,16 @@ class HarnessTest(unittest.TestCase):
     def test_defined_module_profiles_build_verified_archives(self):
         profiles = [module for module in MODULES.values() if isinstance(module, DefinedModule)]
         self.assertEqual(len(profiles), 31)
+        condition_modules = {"npc", "event", "festival"}
         replies = []
         for module in profiles:
             plan = {"name": "离线模块样例", "description": "验证生成路径。", **module.example}
             reply = intent(goal=module.request, skills=((module.guide_skill, "使用当前内容领域的生成说明。"),))
-            replies.extend([reply, {"status": "ready", module.KEY: plan}])
+            replies.append(reply)
+            if module.KEY in condition_modules:
+                # 这三个基础示例都没有雨天日程、事件好感门槛或禁止项。
+                replies.append({"goals": [{"goal": "g1", "checks": [], "unverified": []}]})
+            replies.append({"status": "ready", module.KEY: plan})
         provider = self.start_provider(*replies)
         game, patcher = self.game_fixture()
         for module in profiles:
@@ -606,7 +645,7 @@ class HarnessTest(unittest.TestCase):
                 run = next(directory.glob("run-*"))
                 report = read_json(run / "report.json")
                 self.assertEqual(report["status"], "built")
-                self.assertEqual(report["model_calls"], 2)
+                self.assertEqual(report["model_calls"], 3 if module.KEY in condition_modules else 2)
                 self.assertEqual(report["author_mode"], "compiled")
                 self.assertEqual(report["skills"]["plan"], ["stardew-data-modules", module.guide_skill])
                 self.assertEqual(report["checks"], {"game_data": "pending", "play": "pending", "static": "passed"})
@@ -631,7 +670,7 @@ class HarnessTest(unittest.TestCase):
                 for name in report.get("companion_sha256", {}):
                     self.assertTrue((session / "Mods" / name).is_file())
                 self.record_profile_exports(module, run, content["Changes"])
-        self.assertEqual(len(provider.calls), 2 * len(profiles))
+        self.assertEqual(len(provider.calls), 2 * len(profiles) + len(condition_modules))
 
     def record_profile_exports(self, module, run, changes):
         args = []
@@ -649,6 +688,123 @@ class HarnessTest(unittest.TestCase):
         self.invoke("record-game", "--run", run, "--play", "passed", *args)
         evidence_path = next((run / "game-tests").glob("evidence-*/game-report.json"))
         self.assertEqual(read_json(evidence_path)["game_data"], "passed" if args else "pending")
+
+    def test_npc_social_archive_and_game_export_checks(self):
+        suite = Path(__file__).resolve().parents[1] / "examples/playtests"
+        request = suite / "requests/npc-social.txt"
+        plan = read_json(suite / "project-npc-social.plan.json")["tasks"][0]["spec"]
+        self.start_provider(intent(goal="新增制图师阿澜。", skills=(("stardew-story", "核对初见和日常送礼。"),)),
+                            {"goals": [{"goal": "g1", "checks": [], "unverified": []}]},
+                            {"status": "ready", "npc": plan})
+        self.invoke("create", *self.api, "--module", "npc", "--request-file", request, "--mod-id", "Demo.Alan",
+                    "--output", self.root, "--asset", f"sprite={suite / 'assets/alan-walk.png'}",
+                    "--asset", f"portrait={suite / 'assets/alan-portrait.png'}")
+        run, = self.root.glob("run-*")
+        report = read_json(run / "report.json")
+        key = report["identity"]["entry_id"]
+        with ZipFile(run / report["zip"]) as archive:
+            prefix = "[CP] Demo.Alan/"
+            patches = {p["Target"]: p for p in json.loads(archive.read(prefix + "content.json"))["Changes"]}
+            characters = patches["Data/Characters"]["Entries"]
+            self.assertEqual(characters[key]["Gender"], "Female")
+            tastes = patches["Data/NPCGiftTastes"]["Entries"]
+            self.assertEqual(tastes[key].split("/")[1:10:2], ["66", "", "", "390", ""])
+            dialogue = json.loads(archive.read(prefix + patches[f"Characters/Dialogue/{key}"]["FromFile"]))
+            self.assertEqual(dialogue["Introduction"], "等雾散了，我带你认潮线。")
+            self.assertEqual(dialogue["Mon"], "今天的潮线往东移了。")
+            self.assertEqual(dialogue["AcceptGift_(O)66"], "它的颜色和退潮前的海一样。")
+            self.assertEqual(dialogue["AcceptGift_(O)390"], "这块石头会压坏我的图纸。")
+            self.assertEqual(json.loads(archive.read(prefix + "assets/schedule.json"))["spring"], "610 BusStop 22 5 2")
+        flags = []
+        for flag, values in (("characters", characters), ("dialogue-data", dialogue), ("gift-tastes", tastes)):
+            path = self.root / f"{flag}.json"
+            write_json(path, values)
+            flags.extend(["--" + flag, path])
+        self.invoke("record-game", "--run", run, *flags[:-2], expected=1)
+        self.invoke("record-game", "--run", run, *flags)
+        write_json(self.root / "gift-tastes.json", {"OtherNpc": tastes[key]})
+        self.assertIn("failed", self.invoke("record-game", "--run", run, *flags, expected=1))
+        write_json(self.root / "gift-tastes.json", tastes)
+        del dialogue["AcceptGift_(O)390"]
+        write_json(self.root / "dialogue-data.json", dialogue)
+        self.assertIn("failed", self.invoke("record-game", "--run", run, *flags, expected=1))
+
+    def test_npc_optional_fields_and_gift_conflicts(self):
+        npc = MODULES["npc"]
+        legacy = {"name": "阿澜", "description": "制图师。", **npc.example}
+        empty = {"status": "ready", "npc": {**legacy, "gifts": []}}
+        self.assertEqual(check_plan(npc, empty, legacy, ["gifts"]), [])
+        self.assertTrue(check_plan(npc, empty, legacy, ["name"]))
+        self.assertTrue(check_plan(npc, {"status": "ready", "npc": legacy}, empty["npc"], ["name"]))
+        gift = {"item_id": "66", "taste": "love", "response": "谢谢你。"}
+        for gifts, field in (([gift, {**gift, "taste": "hate"}], "66"), ([{**gift, "taste": "other"}], "taste"),
+                             ([{**gift, "response": "one/two"}], "response"), ([{**gift, "item_id": "(O)66"}], "item_id"),
+                             ({"66": "love"}, "gifts")):
+            with self.subTest(gifts=gifts):
+                errors = check_plan(npc, {"status": "ready", "npc": {**legacy, "gifts": gifts}})
+                self.assertIn(field, " ".join(errors))
+
+    def test_npc_route_archive_and_schedule_evidence(self):
+        suite = Path(__file__).resolve().parents[1] / "examples/playtests"
+        plan = read_json(suite / "project-npc-route.plan.json")["tasks"][0]["spec"]
+        request = "给阿澜安排去海滩再回家的路线，雨天留在公交站。"
+        route_only = {k: v for k, v in plan.items() if k not in ("gender", "gifts", "daily_line")}
+        rain = {"kind": "npc_rain", "module": "npc", "subject": "阿澜", "quote": "雨天留在公交站",
+                "expected": {"mode": "stay", "location": "BusStop"}}
+        self.start_provider(intent(goal=request, skills=(("stardew-story", "核对日程。"),)),
+                            {"goals": [{"goal": "g1", "checks": [rain], "unverified": []}]},
+                            {"status": "ready", "npc": route_only})
+        self.invoke("create", *self.api, "--module", "npc", "--request", request, "--mod-id", "Demo.Route",
+                    "--output", self.root, "--asset", f"sprite={suite / 'assets/alan-walk.png'}",
+                    "--asset", f"portrait={suite / 'assets/alan-portrait.png'}")
+        run, = self.root.glob("run-*")
+        report = read_json(run / "report.json")
+        key = report["identity"]["entry_id"]
+        with ZipFile(run / report["zip"]) as archive:
+            prefix = "[CP] Demo.Route/"
+            patches = {p["Target"]: p for p in json.loads(archive.read(prefix + "content.json"))["Changes"]}
+            characters = patches["Data/Characters"]["Entries"]
+            self.assertEqual(characters[key]["Home"][0]["Tile"], {"X": 22, "Y": 5})
+            self.assertEqual(characters[key]["CanVisitIsland"], "FALSE")
+            schedule = json.loads(archive.read(prefix + patches[f"Characters/schedules/{key}"]["FromFile"]))
+        daily = "610 BusStop 22 5 2/900 Beach 13 39 2/1500 BusStop 22 5 3"
+        self.assertEqual(schedule, {"spring": daily, "default": daily, "rain": "610 BusStop 22 5 2"})
+        character_file, schedule_file = self.root / "characters.json", self.root / "schedule.json"
+        write_json(character_file, characters)
+        args = ["--run", run, "--characters", character_file]
+        self.invoke("record-game", *args, expected=1)
+        write_json(schedule_file, schedule)
+        self.invoke("record-game", *args, "--schedule-data", schedule_file)
+        for edited in ({k: v for k, v in schedule.items() if k != "rain"},
+                       {**schedule, "rain": daily}, {**schedule, "rain2": daily}):
+            write_json(schedule_file, edited)
+            self.assertIn("failed", self.invoke("record-game", *args, "--schedule-data", schedule_file, expected=1))
+
+    def test_npc_route_limits_and_weather_fallbacks(self):
+        npc = MODULES["npc"]
+        plan = {"name": "阿澜", "description": "制图师。", **npc.example, "home_x": 22, "home_y": 5}
+        stop = {"time": 900, "stop": "Beach 13 39", "facing": 2}
+        for field in ("daily_route", "rain_route"):
+            for points in ([], [stop, stop], [stop, {**stop, "time": 810}], [{**stop, "time": 960}],
+                           [{**stop, "time": 905}], [{**stop, "time": 2600}], [{**stop, "facing": 4}],
+                           [{**stop, "stop": "Beach 999 999"}], [{**stop, "stop": "MissingMap 13 39"}]):
+                with self.subTest(field=field, points=points):
+                    self.assertTrue(npc.check_plan_fields({**plan, field: points}))
+        self.assertTrue(npc.check_plan_fields({**plan, "home_x": 4, "daily_route": [stop]}))
+        legacy = {**plan, "home_x": 4}
+        self.assertEqual(npc.check_plan_fields(legacy), [])
+        self.assertEqual(npc.generated(legacy, {})["assets/schedule.json"], {"default": "610 BusStop 4 5 2"})
+        for field in ("daily_route", "rain_route"):
+            spec = {**plan, field: [stop]}
+            with self.subTest(field=field):
+                self.assertEqual(check_plan(npc, {"status": "ready", "npc": spec}, plan, [field]), [])
+                self.assertTrue(check_plan(npc, {"status": "ready", "npc": spec}, plan, ["name"]))
+                schedule = npc.generated(spec, {})["assets/schedule.json"]
+                if field == "daily_route":
+                    self.assertEqual(schedule, {"spring": "900 Beach 13 39 2", "default": "900 Beach 13 39 2"})
+                else:
+                    self.assertEqual(schedule, {"spring": "610 BusStop 22 5 2", "default": "610 BusStop 22 5 2",
+                                                "rain": "900 Beach 13 39 2"})
 
     def test_independent_image_description_does_not_generate_assets(self):
         description = {"subject": "四腿鱼", "silhouette": "圆形鱼身和四条腿", "viewpoint": "侧视",

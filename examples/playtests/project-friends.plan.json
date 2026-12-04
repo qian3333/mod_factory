@@ -1,0 +1,54 @@
+{
+  "tasks": [
+    {
+      "id": "xiaohe",
+      "module": "npc",
+      "goals": ["新增三位互为好友的村民小禾、阿桥和满月。"],
+      "spec": {
+        "name": "小禾",
+        "description": "收集种子的村民。",
+        "birth_season": "Summer",
+        "birth_day": 6,
+        "home_x": 21,
+        "home_y": 5,
+        "greeting": "阿桥帮我找到了豆种。"
+      },
+      "assets": {"sprite": "xiaohe_walk", "portrait": "xiaohe_face"},
+      "depends_on": []
+    },
+    {
+      "id": "aqiao",
+      "module": "npc",
+      "goals": ["新增三位互为好友的村民小禾、阿桥和满月。"],
+      "spec": {
+        "name": "阿桥",
+        "description": "修桥的村民。",
+        "birth_season": "Summer",
+        "birth_day": 9,
+        "home_x": 22,
+        "home_y": 5,
+        "greeting": "满月画出了桥的草图。"
+      },
+      "assets": {"sprite": "aqiao_walk", "portrait": "aqiao_face"},
+      "depends_on": []
+    },
+    {
+      "id": "manyue",
+      "module": "npc",
+      "goals": ["新增三位互为好友的村民小禾、阿桥和满月。"],
+      "spec": {
+        "name": "满月",
+        "description": "喜欢速写的村民。",
+        "birth_season": "Summer",
+        "birth_day": 13,
+        "home_x": 23,
+        "home_y": 5,
+        "greeting": "我和小禾约好去写生。"
+      },
+      "assets": {"sprite": "manyue_walk", "portrait": "manyue_face"},
+      "depends_on": []
+    }
+  ],
+  "groups": [{"kind": "friends", "members": ["xiaohe", "aqiao", "manyue"]}],
+  "uncovered": []
+}

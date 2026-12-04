@@ -7,7 +7,9 @@ from ..provider import strict_json
 
 KEY = "item"
 PLAN_KEY = "item"
-PLAN_FIELDS = ("name", "description", "sell_price", "edibility", "shop_id", "shop_price")
+REQUIRED_FIELDS = ("name", "description", "sell_price", "edibility", "shop_id", "shop_price")
+CATEGORIES = {"material": 0, "gem": -2, "mineral": -12, "artisan": -26, "vegetable": -75, "fruit": -79, "flower": -80}
+PLAN_FIELDS = (*REQUIRED_FIELDS, "category", "giftable", "trashable")
 ICON = "assets/item.png"
 PROMPTS = {"plan": "plan", "author": "author"}
 CORE_SKILLS = ("stardew-objects",)
@@ -21,7 +23,7 @@ SHOPS = {
     "AnimalShop": "玛妮的牧场",
     "FishShop": "威利的鱼店",
 }
-PLAN_CONTEXT = {"shops": SHOPS}
+PLAN_CONTEXT = {"shops": SHOPS, "categories": CATEGORIES, "optional_fields": ["category", "giftable", "trashable"]}
 ENTRY_KEY = r"[a-z][a-z0-9_]{0,31}"
 PRICE_FIELDS = ("shop_price", "sell_price")
 
@@ -39,9 +41,14 @@ def entries(plan):
 
 
 def check_object(obj, label):
-    if not isinstance(obj, dict) or set(obj) != set(PLAN_FIELDS):
-        return [f"{label} 须包含这些字段 {', '.join(PLAN_FIELDS)}。"]
+    if not isinstance(obj, dict) or not set(REQUIRED_FIELDS) <= obj.keys() <= set(PLAN_FIELDS):
+        return [f"{label} 须包含这些必填字段 {', '.join(REQUIRED_FIELDS)}。"]
     errors = []
+    if "category" in obj and (not isinstance(obj["category"], str) or obj["category"] not in CATEGORIES):
+        errors.append(f"{label}.category 须使用 categories 中的键。")
+    for flag in ("giftable", "trashable"):
+        if flag in obj and type(obj[flag]) is not bool:
+            errors.append(f"{label}.{flag} 须为布尔值。")
     fields = PRICE_FIELDS if obj["shop_id"] is not None else ("sell_price",)
     for field in fields:
         if type(obj[field]) is not int or not 0 <= obj[field] <= 1_000_000:
@@ -78,19 +85,20 @@ def check_plan_fields(plan):
 
 
 def check_revision(plan, previous, allowed, selected):
+    defaults = dict.fromkeys(("category", "giftable", "trashable"))
     before, after = entries(previous), entries(plan)
     if before.keys() != after.keys():
         return ["修改现有物品时须保留所有物品键。"]
     if selected not in before:
         return ["请选择来源运行中的物品键。"]
     if selected is None:
-        return frozen_fields(plan, previous, allowed, "item")
+        return frozen_fields({**defaults, **plan}, {**defaults, **previous}, allowed, "item")
     errors = []
     for field in ("name", "description"):
         if not same_value(plan[field], previous[field]):
             errors.append(f"item.{field} 超出修改范围。沿用旧值 {previous[field]!r}。")
     for key, obj in before.items():
-        errors.extend(frozen_fields(after[key], obj, allowed if key == selected else (), f"item.entries.{key}"))
+        errors.extend(frozen_fields({**defaults, **after[key]}, {**defaults, **obj}, allowed if key == selected else (), f"item.entries.{key}"))
     return errors
 
 
@@ -147,7 +155,9 @@ def object_values(obj, spec):
     return {
         "Name": spec["item_id"], "DisplayName": obj["name"], "Description": obj["description"],
         "Price": obj["sell_price"], "Edibility": obj["edibility"], "Texture": spec["texture"],
-        "SpriteIndex": 0, "Type": "Basic", "Category": 0,
+        "SpriteIndex": 0, "Type": "Basic", "Category": CATEGORIES[obj.get("category", "material")],
+        **({"CanBeGivenAsGift": obj["giftable"]} if "giftable" in obj else {}),
+        **({"CanBeTrashed": obj["trashable"]} if "trashable" in obj else {}),
     }
 
 

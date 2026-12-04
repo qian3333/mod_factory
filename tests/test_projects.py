@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import os
@@ -17,10 +18,12 @@ from zipfile import ZipFile
 
 from mod_factory import __main__ as cli
 from mod_factory.content import FORMAT, expected_manifest
+from mod_factory.icons import placeholder
 from mod_factory.modules import MODULES, item, recipe
 from mod_factory.project import project_lock
 from mod_factory.project_plan import checked_assignments, contract, task_identity
 from mod_factory.runner import ROOT, read_json, sha256, write_json
+from mod_factory.wiki_index import install as install_wiki
 
 
 MOD = "Demo.Carving"
@@ -57,6 +60,27 @@ def author_reply(key, plan):
         spec = {**spec, "output_id": task_identity(item, MOD, "wood")["item_id"]}
         changes = [recipe.expected_patch(spec, pack)]
     return {"manifest": expected_manifest(spec, pack), "content": {"Format": FORMAT, "Changes": changes}}
+
+
+def project_intent(plan):
+    goals = []
+    prices = []
+    for step in plan["tasks"]:
+        module = MODULES[step["module"]]
+        for quote in step["goals"]:
+            if any(g["quote"] == quote and g["module"] == module.KEY for g in goals):
+                continue
+            goals.append({"quote": quote, "meaning": step["spec"]["name"], "kind": "implement", "module": module.KEY,
+                          "skills": [{"id": module.SKILL_CANDIDATES[-1], "reason": "处理此目标。"}], "query": ""})
+            fields = {"item": {"sell_price": "sell_price", "shop_price": "shop_price"},
+                      "fish": {"sell_price": "price"}, "shop": {"shop_price": "price"}}
+            for role, field in fields.get(module.KEY, {}).items():
+                amount = step["spec"].get(field)
+                if isinstance(amount, int) and f"{amount}金" in quote.replace(" ", ""):
+                    prices.append({"entry": f"g{len(goals)}", "field": role, "value": amount, "evidence": quote})
+    goals.extend({"quote": g["goal"], "meaning": g["reason"], "kind": "unsupported", "module": None,
+                  "skills": [], "query": ""} for g in plan["uncovered"])
+    return {"goals": goals, "requirements": [], "preferences": [], "prices": prices}
 
 
 def response_body(reply):
@@ -108,6 +132,7 @@ class ProjectTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "project"
+        self.enterContext(patch.dict(os.environ, {"MOD_FACTORY_WIKI_DIR": str(self.root.parent / "empty-wiki")}))
         self.request, self.plan = wood_plan()
         self.icon = FIXTURE.parent / read_json(FIXTURE)["input"]["files"][0]
         self.script = None
@@ -155,7 +180,7 @@ class ProjectTests(unittest.TestCase):
                            *options, *args, expected=expected)
 
     def test_upstream_and_consumer_failures_resume_and_publish_once(self):
-        self.server.replies.extend([self.plan, {}])
+        self.server.replies.extend([project_intent(self.plan), self.plan, {}])
         state = self.new(expected=1)
         self.assertEqual(state["tasks"]["wood"]["status"], "failed")
         self.assertEqual(state["tasks"]["craft"]["status"], "blocked")
@@ -165,8 +190,22 @@ class ProjectTests(unittest.TestCase):
         prompt = self.server.calls[0]["messages"]
         self.assertIn("星露谷", prompt[0]["content"])
         self.assertEqual(set(json.loads(prompt[1]["content"])["modules"]), set(MODULES))
+        self.assertNotIn("wiki_evidence", json.loads(prompt[1]["content"]))
+        planner_input = json.loads(self.server.calls[1]["messages"][1]["content"])
+        final_evidence = read_json(self.root / "wiki.json")
+        self.assertEqual(planner_input["wiki_evidence"], {k: v for k, v in final_evidence.items() if k != "gameplay_conditions"})
+        self.assertEqual(planner_input["gameplay_conditions"], {"checks": [], "unverified": []})
+        self.assertEqual(final_evidence["gameplay_conditions"]["status"], "not_applicable")
+        for key in ("wood", "talk"):
+            record = state["tasks"][key]
+            evidence = read_json(self.root / record["attempts"][-1]["directory"] / "wiki.json")
+            self.assertEqual(evidence["module"], record["module"])
+            self.assertEqual(evidence["request"], "\n".join(record["goals"]))
+            if key == "wood":
+                wire = json.loads(self.server.calls[2]["messages"][1]["content"])
+                self.assertEqual(wire["wiki_evidence"], evidence)
         self.invoke("resume", *self.api, expected=1)
-        self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual(len(self.server.calls), 3)
         self.server.replies.extend([author_reply("wood", self.plan), {}])
         state = self.invoke("resume", *self.api, "--retry", "wood", expected=1)
         original = state["tasks"]["wood"]["digest"]
@@ -206,14 +245,326 @@ class ProjectTests(unittest.TestCase):
         self.server.replies.extend([author_reply("wood", self.plan), author_reply("craft", self.plan)])
         self.assertEqual(self.invoke("resume", *self.api, "--retry", "@service")["status"], "built")
 
+    def test_resume_uses_pinned_review_and_drops_unverifiable_evidence(self):
+        wood = self.plan["tasks"][0]
+        self.request = wood["goals"][0]
+        self.plan = {"tasks": [wood], "uncovered": []}
+        docs = [("Modding:" + title, i, f'<div class="mw-parser-output">{body}</div>', f'{i}.html')
+                for i, (title, body) in enumerate((("Index", "Guide"), ("Shops", "ItemId and Price set shop stock.")), 1)]
+        install_wiki(docs, {"edition": "fixture", "source": "fixture"}, Path(os.environ["MOD_FACTORY_WIKI_DIR"]))
+        intent = project_intent(self.plan)
+        intent["goals"][0]["query"] = "Data/Shops"
+        reviewed = {"reviews": [{"goal": "g1", "decision": "accept", "citations": [{"id": "g1.1", "quote": "ItemId and Price"}],
+                                 "reason": "核对商品标识与购买价。"}]}
+        self.server.replies.extend([intent, reviewed, self.plan])
+        state = self.new(expected=1, with_icon=False)
+        self.assertEqual(state["tasks"]["wood"]["status"], "waiting_input")
+        record = self.root / state["wiki"]["attempt_record"]
+        known = read_json(record)["goals"][0]["sources"]
+        self.assertEqual(known[0]["excerpt"], "ItemId and Price")
+        self.enterContext(patch.dict(os.environ, {"MOD_FACTORY_WIKI_DIR": str(self.root / "missing-index")}))
+        (self.root / "wiki.json").write_text("tampered", encoding="utf-8")
+        self.invoke("asset", "--asset", f"icon={self.icon}")
+        self.server.replies.append(author_reply("wood", self.plan))
+        self.assertEqual(self.invoke("resume", *self.api)["status"], "built")
+        wire = json.loads(self.server.calls[-1]["messages"][1]["content"])
+        self.assertEqual(wire["wiki_evidence"]["goals"][0]["sources"], known)
+        record.write_bytes(b"tampered")
+        replacement = self.root.parent / "replacement.png"
+        replacement.write_bytes(placeholder())
+        self.invoke("asset", "--asset", f"icon={replacement}")
+        self.server.replies.append(author_reply("wood", self.plan))
+        state = self.invoke("resume", *self.api)
+        self.assertEqual(state["status"], "built")
+        self.assertEqual(state["wiki"]["replay_mode"], "review_unavailable")
+        wire = json.loads(self.server.calls[-1]["messages"][1]["content"])
+        self.assertEqual(wire["wiki_evidence"]["goals"][0]["sources"], [])
+        self.assertEqual(wire["wiki_evidence"]["mode"], "review_unavailable")
+
     def load_fish_case(self):
         self.request = (FIXTURE.parent / "requests/07-fish-shop.txt").read_text(encoding="utf-8").strip()
         self.plan = read_json(FIXTURE.parent / "project-fish-shop.plan.json")
 
+    def test_shared_sentence_binds_fish_and_shop_prices_through_release(self):
+        self.load_fish_case()
+        self.request = "威利以100金出售可钓、出货价40金的四条腿鱼。"
+        for i, step in enumerate(self.plan["tasks"], 1):
+            step.update(goals=[self.request], goal_ids=[f"g{i}"])
+        intent = project_intent(self.plan)
+        wrong_binding = copy.deepcopy(self.plan)
+        wrong_binding["tasks"][0]["goal_ids"] = ["g2"]
+        wrong_binding["tasks"][1]["goal_ids"] = ["g1"]
+        wrong_price = copy.deepcopy(self.plan)
+        wrong_price["tasks"][1]["spec"]["price"] = 1
+        self.server.replies.extend([{**intent, "prices": []}, intent, wrong_binding, wrong_price, self.plan])
+        state = self.new("--retries", 2, with_icon=False, expected=1)
+        issues = [json.loads(call["messages"][1]["content"]).get("issues", []) for call in self.server.calls]
+        self.assertIn("遗漏原文金额", " ".join(issues[1]))
+        self.assertIn("goal_ids", " ".join(issues[3]))
+        self.assertIn("指定的 100", " ".join(issues[4]))
+        self.assertEqual(state["tasks"]["purple_fish"]["status"], "waiting_input")
+        self.assertIn("16×16 PNG", state["tasks"]["purple_fish"]["message"])
+        self.assertIsNone(state["release"])
+        self.invoke("asset", "--asset", f"icon={self.icon}")
+        state = self.invoke("resume", *self.api)
+        self.assertEqual(len(self.server.calls), 5)
+        for key, goal in (("purple_fish", "g1"), ("willy_stock", "g2")):
+            task = state["tasks"][key]
+            self.assertEqual(task["goal_ids"], [goal])
+            review = read_json(self.root / task["attempts"][0]["directory"] / "wiki.json")
+            self.assertEqual([g["id"] for g in review["goals"]], [goal])
+        with ZipFile(self.root / state["release"]["zip"]) as archive:
+            changes = json.loads(archive.read(f"[CP] {MOD}/content.json"))["Changes"]
+        prices = {p["Target"]: next(iter(p["Entries"].values()))["Price"]
+                  for p in changes if p["Target"] in ("Data/Shops", "Data/Objects")}
+        self.assertEqual(prices, {"Data/Shops": 100, "Data/Objects": 40})
+
+    def test_shared_sentence_keeps_an_unsupported_goal_out_of_the_release(self):
+        self.request = "给潘妮写一句问候并让她在玩家回应后自由发挥。"
+        talk = self.plan["tasks"][2]
+        talk.update(goals=[self.request], goal_ids=["g1"])
+        gap = {"goal": self.request, "reason": "当前模块支持固定对白，临场生成回应需要额外实现。", "goal_ids": ["g2"]}
+        self.plan = {"tasks": [talk], "uncovered": [gap]}
+        wrong = {**self.plan, "uncovered": [{**gap, "goal_ids": ["g99"]}]}
+        self.server.replies.extend([project_intent(self.plan), wrong, self.plan])
+        state = self.new("--retries", 1, expected=1, with_icon=False)
+        repair = json.loads(self.server.calls[-1]["messages"][1]["content"])
+        self.assertIn("uncovered.goal_ids", " ".join(repair["issues"]))
+        self.assertEqual(state["tasks"]["talk"]["status"], "succeeded")
+        self.assertEqual(state["plan"]["uncovered"], [gap])
+        self.assertIsNone(state["release"])
+
+    def test_ensemble_planner_packages_cast_consequences_and_assets(self):
+        base = FIXTURE.parent
+        self.request = (base / "requests/twins.txt").read_text(encoding="utf-8").strip()
+        self.plan = read_json(base / "project-twins.plan.json")
+        rain = {"kind": "npc_rain", "module": "npc", "subject": "阿澜", "quote": "雨天留在屋内",
+                "expected": {"mode": "stay", "location": "home"}}
+        hearts = {"kind": "event_hearts", "module": "event", "subject": None, "quote": "和威利达到两心后",
+                  "expected": {"friend": "Willy", "hearts": 2}}
+        conditions = {"goals": [{"goal": "g1", "checks": [], "unverified": []},
+                                {"goal": "g2", "checks": [rain], "unverified": []},
+                                {"goal": "g5", "checks": [hearts], "unverified": []}]}
+        self.server.replies.extend([project_intent(self.plan), conditions, self.plan])
+        files = {"fish": "four-legged-fish.png", "room": "tide-room.tmx", "tiles": "tiles.png",
+                 "alan_walk": "alan-walk.png", "chao_walk": "alan-walk.png",
+                 "alan_face": "alan-portrait.png", "chao_face": "alan-portrait.png"}
+        args = [arg for alias, file in files.items() for arg in ("--asset", f"{alias}={base / 'assets' / file}")]
+        state = self.new(*args, with_icon=False)
+        self.assertEqual(len(self.server.calls), 3)
+        conditions_input = json.loads(self.server.calls[1]["messages"][1]["content"])
+        self.assertEqual([g["id"] for g in conditions_input["goals"]], ["g1", "g2", "g5"])
+        context = json.loads(self.server.calls[2]["messages"][1]["content"])
+        self.assertIn("twins", context["group_kinds"])
+        self.assertIn("cast.npc", context["modules"]["event"]["references"])
+        self.assertEqual(len(state["tasks"]), 12)
+        self.assertEqual(state["release"]["checks"], {"static": "passed", "game": "pending"})
+        with ZipFile(self.root / state["release"]["zip"]) as archive:
+            prefix = f"[CP] {MOD}/"
+            patches = json.loads(archive.read(prefix + "content.json"))["Changes"]
+            def entries(target):
+                return {k: v for p in patches if p["Target"] == target for k, v in p.get("Entries", {}).items()}
+            alan, chao = (f"{MOD}_npc_{k}" for k in ("alan", "chao"))
+            people = entries("Data/Characters")
+            self.assertEqual(set(people), {alan, chao})
+            self.assertEqual(people[alan]["FriendsAndFamily"], {chao: "双胞胎手足"})
+            self.assertEqual(people[chao]["FriendsAndFamily"], {alan: "双胞胎手足"})
+            for key in ("alan", "chao"):
+                for relative in ("portrait.png", "npc.png", "dialogue.json", "schedule.json"):
+                    path = f"assets/content/{key}/{relative}"
+                    self.assertIn(path, [p.get("FromFile") for p in patches])
+                    self.assertIn(prefix + path, archive.namelist())
+            home = f"{MOD}_map_hut"
+            self.assertEqual(people[alan]["Home"][0]["Location"], home)
+            schedule = json.loads(archive.read(prefix + "assets/content/alan/schedule.json"))
+            self.assertEqual(schedule["rain"], f"610 {home} 4 5 2")
+            self.assertIn("900 BusStop 22 5", schedule["spring_Mon"])
+            fish = f"{MOD}_fish_tidefish"
+            self.assertIn(fish, entries("Data/NPCGiftTastes")[alan].split("/")[1].split())
+            ((event_key, script),) = entries("Data/Events/BusStop").items()
+            self.assertIn("GameStateQuery PLAYER_FRIENDSHIP_POINTS Current Willy 500", event_key)
+            for actor in (alan, chao, "Willy"):
+                self.assertIn("speak " + actor + " ", script)
+            self.assertNotIn("skippable", script)
+            triggers, quests = entries("Data/TriggerActions"), entries("Data/Quests")
+            self.assertEqual(quests[f"{MOD}_quest_visit"].split("/")[4:6], [home, f"{MOD}_quest_slimes"])
+            self.assertEqual(quests[f"{MOD}_quest_slimes"].split("/")[4], "Green_Slime 2")
+            self.assertNotIn(f"{MOD}_quest_slimes", triggers)
+            talks = [p for p in patches if p["Target"] == "Characters/Dialogue/Willy"]
+            self.assertEqual(len(talks), 2)
+            for branch, quest in (("survey", "visit"), ("mend", "mend")):
+                flag = f"{MOD}_event_meeting.choice.{branch}"
+                self.assertEqual(script.count(f"action AddMail Current {flag} received"), 1)
+                key = f"{MOD}_quest_{quest}"
+                self.assertEqual(triggers[key]["Condition"], f"PLAYER_HAS_MAIL Current {flag}")
+                self.assertEqual(triggers[key]["Actions"], [f"AddMail Current {key} tomorrow"])
+                (talk,) = [p for p in talks if "HasFlag |contains=" + flag in p["When"]]
+                self.assertEqual(talk["TextOperations"][0]["Target"], ["Entries", "Mon"])
+            notice = next(p for p in patches if p.get("MapTiles") and p["Target"] == "Maps/" + home)
+            notice_id = f"{MOD}_interaction_notice"
+            self.assertIn("HasFlag |contains=" + MOD + "_event_meeting.choice.survey", notice["When"])
+            self.assertTrue(notice["MapTiles"][0]["SetProperties"]["Action"].startswith(f"MessageOnce {notice_id} "))
+            self.assertEqual(triggers[f"{MOD}_mail_postcard"]["Condition"], f"PLAYER_HAS_SEEN_EVENT Current {notice_id}")
+        self.assertEqual(self.invoke("resume")["release"], state["release"])
+
+    def test_group_references_and_relationships(self):
+        for kind, label in (("couple", "配偶"), ("friends", "好友")):
+            plan = read_json(FIXTURE.parent / f"project-{kind}.plan.json")
+            request = (FIXTURE.parent / f"requests/{kind}.txt").read_text(encoding="utf-8")
+            nodes = checked_assignments(plan, request, MOD)
+            ids = {n.pack["entry_id"] for n in nodes}
+            self.assertEqual(len(ids), 2 if kind == "couple" else 3)
+            for n in nodes:
+                self.assertEqual(n.pack["relations"], dict.fromkeys(ids - {n.pack["entry_id"]}, label))
+                self.assertFalse(n.depends)
+
+    def test_shoreline_resume_packages_both_outcomes_and_parallel_journal_tasks(self):
+        base = FIXTURE.parent
+        self.plan = read_json(base / "project-shoreline.plan.json")
+        self.request = (base / "requests/shoreline.txt").read_text(encoding="utf-8").strip()
+        day_route = {"quote": "春季周一和她达到四心后，她去观测屋", "reason": "此约束需要检查 NPC 的星期日程及其好感门槛。"}
+        event_gate = {"quote": "玩家看过威利赠送鱼竿的原版事件后", "reason": "此约束需要核对原版事件 ID 和前置条件。"}
+        conditions = {"goals": [{"goal": "g1", "checks": [], "unverified": []},
+                                {"goal": "g2", "checks": [], "unverified": [day_route]},
+                                {"goal": "g4", "checks": [], "unverified": [event_gate]}]}
+        self.server.replies.extend([project_intent(self.plan), conditions, self.plan])
+        slots = {"room": "tide-room.tmx", "tiles": "tiles.png", "alan_walk": "alan-walk.png",
+                 "alan_face": "alan-portrait.png", "chao_walk": "alan-walk.png"}
+        args = [arg for alias, file in slots.items() for arg in ("--asset", f"{alias}={base / 'assets' / file}")]
+        state = self.new(*args, with_icon=False, expected=1)
+        self.assertEqual(state["tasks"]["chao"]["status"], "waiting_input")
+        self.assertEqual(state["tasks"]["alan"]["status"], "succeeded")
+        self.assertEqual(state["tasks"]["lesson"]["status"], "blocked")
+        self.invoke("asset", "--asset", f"chao_face={base / 'assets/alan-portrait.png'}")
+        state = self.invoke("resume")
+        self.assertEqual(len(self.server.calls), 3)
+        self.assertEqual(len(state["tasks"]), 7)
+        self.assertEqual(state["release"]["checks"], {"static": "passed", "game": "pending"})
+        prefix = f"[CP] {MOD}/"
+        alan, chao, event = (MOD + suffix for suffix in ("_npc_alan", "_npc_chao", "_event_lesson"))
+        with ZipFile(self.root / state["release"]["zip"]) as archive:
+            changes = json.loads(archive.read(prefix + "content.json"))["Changes"]
+            def entries(target):
+                return {key: value for p in changes if p["Target"] == target and "TargetField" not in p
+                        for key, value in p.get("Entries", {}).items()}
+            people = entries("Data/Characters")
+            self.assertEqual(people[alan]["FriendsAndFamily"], {chao: "双胞胎手足", "Willy": "师父"})
+            self.assertNotIn("Willy", people)
+            (reciprocal,) = [p for p in changes if p.get("TargetField") == ["Willy", "FriendsAndFamily"]]
+            self.assertEqual(reciprocal["Entries"], {alan: "徒弟"})
+            (event_key, script), = entries("Data/Events/Beach").items()
+            self.assertEqual(event_key, event + "/GameStateQuery PLAYER_HAS_SEEN_EVENT Current 739330")
+            help_branch, later_branch = script.split("(break)")[1:]
+            for branch, name, days in ((help_branch, "help", 3), (later_branch, "later", 0)):
+                topic = event + ".choice." + name + ".talk"
+                self.assertIn(f"addConversationTopic {topic} {days}", branch)
+                self.assertIn(topic, entries("Characters/Dialogue/Willy"))
+                self.assertEqual(topic in entries("Characters/Dialogue/" + alan), name == "help")
+            self.assertIn("friendship Willy 25", help_branch)
+            self.assertNotIn("friendship", later_branch)
+            self.assertNotIn("skippable", script)
+            journal = entries("Data/Quests")
+            lost = journal[MOD + "_quest_weight"].split("/")
+            self.assertEqual(lost[0], "LostItem")
+            self.assertEqual(lost[4:7], [f"{alan} (O)334 {MOD}_map_hut 5 4",
+                                          f"{MOD}_quest_net {MOD}_quest_level", "80"])
+            for child in lost[5].split():
+                self.assertIn(child, journal)
+                self.assertNotIn(child, entries("Data/TriggerActions"))
+            self.assertEqual(entries("Data/TriggerActions")[MOD + "_quest_weight"]["Condition"],
+                             f"PLAYER_HAS_MAIL Current {event}.choice.help")
+            route = json.loads(archive.read(prefix + "assets/content/alan/schedule.json"))
+            self.assertIn("900 Beach 13 39", route["summer_17"])
+            self.assertIn(f"900 {MOD}_map_hut 4 5", route["spring_Mon_4"])
+            self.assertEqual(route["winter"], route["default"])
+        self.assertEqual(self.invoke("resume")["release"], state["release"])
+
+    def test_map_consumers_report_an_unusable_tile(self):
+        from mod_factory.project_worker import location_errors
+
+        base = FIXTURE.parent
+        plan = read_json(base / "project-twins.plan.json")
+        request = (base / "requests/twins.txt").read_text(encoding="utf-8")
+        specs = {task["id"]: task["spec"] for task in plan["tasks"]}
+        specs["alan"]["routes"][0]["stops"][0].update(x=2, y=2)
+        specs["notice"].update(x=3, y=4)
+        nodes = checked_assignments(plan, request, MOD)
+        data = (base / "assets/tide-room.tmx").read_bytes()
+        digest = sha256(data)
+        assets = self.root / "assets"
+        assets.mkdir(parents=True)
+        (assets / digest).write_bytes(data)
+        job = {"root": str(self.root), "assets": {"room": digest}}
+        by_key = {n.key: n for n in nodes}
+        for key in ("alan", "notice"):
+            with self.subTest(key=key):
+                self.assertIn("Buildings", " ".join(location_errors(job, by_key[key], nodes)))
+        plan = read_json(base / "project-shoreline.plan.json")
+        request = (base / "requests/shoreline.txt").read_text(encoding="utf-8")
+        weight = next(t["spec"] for t in plan["tasks"] if t["id"] == "weight")
+        weight.update(find_x=2, find_y=2)
+        nodes = checked_assignments(plan, request, MOD)
+        weight_node = next(n for n in nodes if n.key == "weight")
+        self.assertIn("Buildings", " ".join(location_errors(job, weight_node, nodes)))
+
+    def test_several_fish_in_one_project_have_distinct_assets_and_game_textures(self):
+        from copy import deepcopy
+
+        self.load_fish_case()
+        original = self.plan["tasks"][0]
+        extra = deepcopy(original)
+        extra.update(id="second", goals=["再添加一条蓝鱼。"], assets={"icon": "blue"})
+        extra["spec"]["name"] = "蓝鱼"
+        self.plan["tasks"].append(extra)
+        nodes = checked_assignments(self.plan, self.request + extra["goals"][0], MOD)
+        fish = [n for n in nodes if n.module.KEY == "fish"]
+        self.assertEqual(len({n.asset_paths()["icon"] for n in fish}), 2)
+        textures = set()
+        for node in fish:
+            load, = [p for p in node.patches() if p["Action"] == "Load"]
+            self.assertEqual(load["FromFile"], node.asset_paths()["icon"])
+            data, = node.patches()[0]["Entries"].values()
+            self.assertEqual(data["Texture"], load["Target"])
+            textures.add(load["Target"])
+        self.assertEqual(len(textures), 2)
+
+    def test_ensemble_rejects_ambiguous_links(self):
+        request = (FIXTURE.parent / "requests/twins.txt").read_text(encoding="utf-8")
+        for case in ("birthday", "unknown_member", "same_tile", "forged_actor", "missing_alias", "unknown_choice",
+                     "shared_dialogue", "repeatable", "unguarded_chain", "wrong_gift", "wrong_map", "not_inspected"):
+            plan = read_json(FIXTURE.parent / "project-twins.plan.json")
+            spec = {task["id"]: task["spec"] for task in plan["tasks"]}
+            if case == "birthday":
+                spec["chao"]["birth_day"] = 1
+            elif case == "unknown_member":
+                plan["groups"][0]["members"][0] = "Willy"
+            elif case == "same_tile":
+                spec["meeting"]["cast"][1]["x"] = spec["meeting"]["cast"][0]["x"]
+            elif case == "forged_actor":
+                spec["meeting"]["cast"][1]["npc"] = f"{MOD}_npc_chao"
+            elif case == "missing_alias":
+                spec["meeting"]["steps"][0]["actor"] = "absent"
+            elif case == "unknown_choice":
+                spec["mend"]["after_choice"]["outcome"] = "wrong"
+            elif case == "shared_dialogue":
+                spec["willy_mend"]["after_choice"]["outcome"] = "survey"
+            elif case == "repeatable":
+                spec["meeting"]["cooldown_days"] = 1
+            elif case == "unguarded_chain":
+                del spec["visit"]["next_quest"]
+            elif case == "wrong_gift":
+                spec["alan"]["gifts"][0]["item_id"] = {"from": "chao"}
+            elif case == "wrong_map":
+                spec["alan"]["routes"][0]["stops"][0]["location"] = {"from": "chao"}
+            else:
+                del spec["notice"]["mode"]
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                checked_assignments(plan, request, MOD)
+
     def test_fish_and_shop_share_game_object_after_missing_icon_is_supplied(self):
         self.load_fish_case()
         self.plan["tasks"].reverse()
-        self.server.replies.append(self.plan)
+        self.server.replies.extend([project_intent(self.plan), self.plan])
         st = self.new(expected=1, with_icon=False)
         self.assertEqual(st["tasks"]["purple_fish"]["status"], "waiting_input")
         shop = st["tasks"]["willy_stock"]
@@ -221,7 +572,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((shop["status"], shop["attempts"]), ("blocked", []))
         self.invoke("asset", "--asset", f"icon={self.icon}")
         st = self.invoke("resume", *self.api)
-        self.assertEqual(len(self.server.calls), 1)
+        self.assertEqual(len(self.server.calls), 2)
         self.assertEqual(st["release"]["checks"], {"static": "passed", "game": "pending"})
         with ZipFile(self.root / st["release"]["zip"]) as archive:
             prefix = f"[CP] {MOD}/"
@@ -267,8 +618,11 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(row.get("AvailableStock"), stock)
 
     def test_deadline_and_uncommitted_output(self):
-        self.server.replies.append({"delay": 2.5})
-        st = self.new("--task-timeout", 1, expected=1, from_file=True)
+        # 时限包含 Windows 子进程启动时间。只让故意延迟的模型请求超过时限。
+        deadline = 4
+        self.server.replies.append({"delay": 2 * deadline})
+        st = self.new("--task-timeout", deadline, expected=1, from_file=True)
+        self.assertEqual(len(self.server.calls), 1)
         self.assertEqual(st["tasks"]["wood"]["kind"], "deadline")
         self.assertEqual(st["tasks"]["talk"]["status"], "succeeded")
         directory = self.root / st["tasks"]["wood"]["attempts"][0]["directory"]
@@ -297,12 +651,15 @@ class ProjectTests(unittest.TestCase):
 
     def test_clarification_and_uncovered_goal_preserved(self):
         self.request = "给潘妮添加周一四心对白。"
-        self.server.replies.append({"question": "对白写什么？"})
+        self.server.replies.append({"goals": [{"quote": self.request, "meaning": "对白写什么？", "kind": "clarify",
+                                               "module": "dialogue", "skills": [], "query": ""}],
+                                    "prices": [], "preferences": [], "requirements": []})
         st = self.new(expected=1, with_icon=False)
         self.assertEqual(st["planner"]["status"], "waiting_input")
         self.invoke("answer", "--text", "再增加自由寻路。")
-        self.server.replies.append({"tasks": [self.plan["tasks"][2]],
-                                    "uncovered": [{"goal": "再增加自由寻路。", "reason": "当前模块仅支持固定对白。"}]})
+        revised = {"tasks": [self.plan["tasks"][2]],
+                   "uncovered": [{"goal": "再增加自由寻路。", "reason": "当前模块仅支持固定对白。"}]}
+        self.server.replies.extend([project_intent(revised), revised])
         st = self.invoke("resume", *self.api, expected=1)
         self.assertEqual(st["original_request"], self.request)
         self.assertEqual(st["tasks"]["talk"]["status"], "succeeded")

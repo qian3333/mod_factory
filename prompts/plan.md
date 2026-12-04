@@ -23,7 +23,7 @@
 只返回 JSON。正常结果包含 `status: "ready"` 和 `item`。
 单件 `item` 须含 `name`、`description`、`shop_id`、`shop_price`、`sell_price`、`edibility`。
 多件 `item` 须含包的 `name`、`description` 和 `entries`。`entries` 是以物品键为键的对象。
-每个条目使用同一套六个物品字段。物品键以小写英文字母开头，可含数字和下划线，最多 32 字符。
+每个条目使用相同的必填字段。按需填写 category、giftable 和 trashable。category 从 categories 取键。后两项填布尔值。物品键以小写英文字母开头，可含数字和下划线，最多 32 字符。
 用户通过 `image_keys` 或价格约束指定物品键时，沿用这些键。单件需求指定物品键时也使用 `entries`。
 多件方案使用 `intent.prices` 中的物品键绑定每件物品的价格。
 无法继续时，返回 `status` 和一句 `reason`。

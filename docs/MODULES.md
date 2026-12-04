@@ -1,6 +1,6 @@
 # 模块首版与统一验收
 
-当前命令行注册了 34 个内容模块。每次 `create` 选择一个模块。首版范围以表格为准。表格中的游戏内观察项仍需在测试存档确认。
+当前命令行注册了 34 个内容模块。每次 `create` 选择一个模块。各模块当前实现的玩法见下表。表格中的游戏内观察项仍需在测试存档确认。
 
 ```powershell
 uv --no-cache run python -X utf8 -m mod_factory modules
@@ -9,6 +9,8 @@ uv --no-cache run python -X utf8 -m mod_factory modules --module npc
 
 模块详情列出字段、示例需求、素材键、尺寸、依赖和验收参数。使用 `--asset 素材键=路径` 导入表中素材。`item` 和 `skin` 继续使用原来的 `--icon` 和 `--item-icon`。
 
+阿澜的组合示例展示了单模块如何协作。NPC 任务登记角色和四心问答，鱼种任务登记奖励物。交付任务按任务 ID 引用两者。雨夜剧情也引用同一位阿澜，用两个回答进入不同结局。每日概率由游戏按事件 ID 和日期抽取。剧情触发后会写入玩家统计，每个新的一天减一，归零后恢复触发资格。[完整方案](../examples/playtests/project-tide-story.plan.json) · [原版事件指令](https://stardewvalleywiki.com/Modding:Event_data) · [游戏状态查询](https://stardewvalleywiki.com/Modding:Game_state_queries) · [触发动作](https://stardewvalleywiki.com/Modding:Trigger_actions)
+
 ## 拆任务前怎样确定职责
 
 下方四张表列出所有注册模块当前负责的玩法与写入范围。规划时还要为**这次需求中的每个任务**落实到具体商品、库存行、地图格或文件。两个任务都编辑同一张游戏数据表时，可以各写不同条目。若它们想写同一个条目，规划器应先确认由谁负责。字段、枚举和必需素材以模块代码为准。[注册表](../mod_factory/modules/__init__.py) · [派工与故障处理设计](PROJECT_WORKFLOW.md#派工前检查任务分工)
@@ -16,7 +18,7 @@ uv --no-cache run python -X utf8 -m mod_factory modules --module npc
 | 用户想做的事 | 怎样选模块 |
 |---|---|
 | 在威利店里卖新物品，或让新鱼可以钓到 | 只出售新普通物品可交给 `item`。同一种新鱼既能钓又能买时，`fish` 登记鱼种，`shop` 用 `item_id: {"from":"鱼种任务ID"}` 引用它。调度器先生成鱼，再生成库存。 |
-| 某件商品在指定日、指定时段上架 | `shop` 支持日期，`time_rule` 支持时段。若要求同一行库存同时满足两个条件，当前两个独立规则无法保证结果。保留这个能力缺口。 |
+| 某件商品在指定日、指定时段上架 | 在同一项库存设置季节、日期和起止时间。所有条件同时满足时上架。 |
 | 发信让玩家把石头交给罗宾 | `quest` 已生成任务、任务信和投递触发。只有额外寄一封带物品附件的独立信时，才派给 `mail`。 |
 | 新地图里刷史莱姆，并给首次击败奖励 | 若需求符合 `dungeon` 的范围，由它负责地图、传送、刷怪和奖励。只建地点用 `map`，只在支持的原版地点刷怪用 `enemy`。 |
 | 用相邻箱子给小桶供料 | `automation` 已包含小桶配方。只增加加工规则时选 `machine`。同一条规则只分配给一个任务。 |
@@ -25,6 +27,8 @@ uv --no-cache run python -X utf8 -m mod_factory modules --module npc
 ## 扩展模块时怎样核对文档
 
 先确定目标游戏版本和所用框架。用 Wiki 核对游戏读取的字段、默认值和生效条件。用框架作者文档核对补丁写法。在用例中保留来源、预期的游戏数据和玩家能观察的结果。
+
+用 `wiki search` 输入玩家需求或英文字段名，可以预览本地候选。自动生成时，模型先按 Skill 分配目标。`wiki-candidates.json` 保存每项查询、候选原文和排名，`wiki.json` 保存复核决定与采用的引文。模块的可生成范围由字段和检查器确定，使用 Farm Type Manager 等扩展时还要核对相应框架的作者文档。 [本地知识库](WIKI_KNOWLEDGE.md)
 
 下表记录星露谷 1.6 中四条腿鱼的字段依据。
 
@@ -39,7 +43,7 @@ uv --no-cache run python -X utf8 -m mod_factory modules --module npc
 ## 生成与验收
 
 ```powershell
-uv --no-cache run python -X utf8 -m mod_factory create --module npc --mod-id Demo.BusStopNpc --request '新增住在公交站 4,5 的栖林。夏季第 7 日出生。对白为今天的风很舒服。' --asset 'sprite=游戏素材目录\npc.png' --asset 'portrait=游戏素材目录\portrait.png'
+uv --no-cache run python -X utf8 -m mod_factory create --module npc --mod-id Demo.BusStopNpc --request '新增住在公交站 22,5 的栖林。夏季第 7 日出生。对白为今天的风很舒服。' --asset 'sprite=游戏素材目录\npc.png' --asset 'portrait=游戏素材目录\portrait.png'
 ```
 
 1. 用模块详情中的 `sample_request` 或 `sample_request_file` 发起生成。检查 `intent.json`、`plan.json` 和 `report.json`。
@@ -59,63 +63,67 @@ uv --no-cache run python -X utf8 -m mod_factory record-game --run $ModRun --char
 
 ## 人物、故事和进度
 
-| 模块 | 首版范围 | 游戏内观察 | 本模块负责写入 |
+「潮线课」组合演示了新角色与原版村民互认亲友、观看原版剧情后开启新事件、限时话题、选项好感、拾取并归还失物、并行委托，以及按日期和好感选择路线。[七项任务的固定分工](../examples/playtests/project-shoreline.plan.json) · [运行方法](../examples/playtests/README.md#潮线课)
+
+| 模块 | 已实现玩法 | 游戏内观察 | 本模块负责写入 |
 |---|---|---|---|
-| `npc` | 公交站常驻 NPC。提供 64×128 精灵表和 64×64 立绘。 | 在指定格子出现。能对话并显示立绘。 | `Data/Characters`，新角色的行走图、立绘、对白和日程。默认日程固定在公交站指定格。 |
-| `dialogue` | 现有 NPC 的星期及好感对白。 | 指定星期对话。在不同好感存档对比。 | `Characters/Dialogue/{村民}` 中的星期与好感键。对象限现有村民清单。 |
-| `event` | 进入原版地点触发一幕文字剧情。 | 触发一次。结束后玩家恢复操作。 | `Data/Events/{地点}` 中的一幕文字事件。地点限公交站与鹈鹕镇。 |
-| `time_rule` | 现有商店按时段开放一个商品。 | 对比时段内外的商品与库存。 | `Data/Shops` 中该店的一条时段库存。商品限已支持的原版物品。 |
-| `quest` | 信件发放原版物品交付任务。 | 读信接任务，交付物品后领取金币。检查重复领取。 | `Data/Quests`、`Data/mail` 和 `Data/TriggerActions`。同一任务自带发信与投递触发。 |
-| `mail` | 指定日期后的物品附件信。 | 确认投递、附件数量和重复投递。 | `Data/mail` 和 `Data/TriggerActions`。信中附原版物品。 |
-| `festival` | 指定日和时段的单幕活动。 | 日期内触发、日期外不触发、只发一次奖励。 | `Data/Events/{地点}` 中带日期、时段和奖励的一幕事件。 |
-| `collection` | 罗宾捐赠点的原版特别订单。 | 订单出现。提交正确物品及数量后结算。 | `Data/SpecialOrders` 和 `Strings/SpecialOrderStrings`。使用罗宾既有捐赠点。 |
+| `npc` | 一次项目可创建多名村民，双向登记双胞胎、夫妻或好友关系。每人独立设置礼物、对白、住所和季节、星期、雨天路线。 | 在不同日期查找成员，比较收礼反应和实际路线。 | 角色资料、贴图、立绘、对白和日程。可引用本包地图和礼物。[组合用例](../examples/playtests/README.md#一次创建双胞胎夫妻或好友) |
+| `dialogue` | 给原版或本包村民写星期好感对白。可按看过的事件、玩家选择或调查记录追加台词。 | 走两条分支后分别和威利交谈。 | 使用 `Characters/Dialogue`。条件对白以 `TextOperations` 追加到普通星期键。[对白格式](https://stardewvalleywiki.com/Modding:Dialogue) |
+| `event` | 玩家可与 `cast` 中最多 16 名演员同场。演员支持移动、转身、发言。2 至 4 个选项可保存选择，供后续内容读取。可重复的随机剧情支持天气、时段、概率和冷却。 | 分别走两条选择，核对后续对白和任务。 | 写入地点事件。一次性选项写入玩家存档标记。重复剧情通过每日统计处理冷却。 |
+| `time_rule` | 商店库存可同时限定季节、每季日期和每日时段。 | 对比时段内外的商品与库存。 | 写入指定商店的同一行库存。 |
+| `quest` | 原版交付、到访、讨伐委托。支持寄信、地图会面或完成前一委托后接续。 | 检查触发条件、目标地点或对象、奖励和下一项委托。 | 写入 `Data/Quests`。按发放方式生成信件、投递触发或会面事件。[原版任务字段](https://stardewvalleywiki.com/Modding:Quest_data) |
+| `mail` | 按日期、剧情选择、观看或调查记录寄附件信，可叠加好感条件。 | 满足条件后过夜收信，核对附件。 | 写入信件及投递触发。项目可引用新物品和角色。 |
+| `festival` | 在指定日期和时段举办一次活动，可编排演员、步骤和分支。 | 日期内触发、日期外不触发、只发一次奖励。 | 写入含日期、时段和结算奖励的地点事件。 |
+| `collection` | 罗宾捐赠点的特别订单，可配置持续时间、数量、金币和能否重复。 | 订单出现。提交正确物品及数量后结算。 | `Data/SpecialOrders` 和 `Strings/SpecialOrderStrings`。使用罗宾既有捐赠点。 |
 
 ## 物品、农场和经济
 
-| 模块 | 首版范围 | 游戏内观察 | 本模块负责写入 |
+| 模块 | 已实现玩法 | 游戏内观察 | 本模块负责写入 |
 |---|---|---|---|
-| `item` | 普通物品登记与固定价商店上架。 | 名称、图标、库存购买。 | `Data/Objects`、物品贴图，以及可选的 `Data/Shops` 固定价库存。可在一个任务中登记多件商品。 |
-| `recipe` | 一条制作配方。材料使用原版清单，项目中的产物也可引用本包的普通物品。 | 解锁、材料消耗、产量。 | `Data/CraftingRecipes` 的一条配方。`create` 的材料与产物使用原版物品清单。`project` 支持 `item → recipe`。 |
-| `cooking` | 一条默认解锁的厨房配方。 | 在厨房学习和制作。对比消耗及产物。 | `Data/CookingRecipes` 的一条厨房配方。限定两种不同原版食材和一种原版菜肴。 |
-| `crop` | 皮埃尔出售的种子。复用原版防风草生长贴图。 | 买种、按季节播种、成熟和收获。 | `Data/Objects` 的种子、`Data/Crops`、种子贴图和 `Data/Shops` 库存。收获物取自原版清单。 |
-| `machine` | 原版小桶新增一条加工规则。 | 拒绝测试用的错误原料。用正确原料生产。 | `Data/Machines` 中原版小桶的一条加工规则。 |
-| `shop` | 在现有商店上架。日期和每日限量可分别指定。 | 检查购买价。指定了日期或库存时，再检查日期和限购。 | `Data/Shops` 中的一行库存。商品可取原版支持清单，或在项目中引用 `fish` 任务。 |
-| `animal` | 住鸡舍且产蛋的动物。提供精灵表和商店图标。 | 购买入住、成年、产蛋和重载。 | `Data/FarmAnimals` 的新动物、动物贴图和商店预览图。鸡舍与产物用原版内容。 |
-| `pet` | 一种猫外观品种。提供 128×256 精灵表和 16×16 图标。 | 新档选择或玛妮领养。重载后保留外观。 | `Data/Pets` 的猫品种、猫贴图和领养图标。 |
-| `fish` | 新增一个有水域、季节、时段和天气条件的鱼种。 | 用普通鱼竿检查条件内钓获和条件外排除。 | `Data/Objects` 中的鱼、`Data/Fish`、`Data/Locations` 的钓获条目和鱼图标。 |
-| `weapon` | 一把使用原版挥砍的剑，从探险家公会购买。 | 购买、装备、挥砍和伤害区间。 | `Data/Weapons`、剑贴图和 `Data/Shops` 的公会库存。 |
+| `item` | 物品支持类别、送礼与丢弃规则、可食用属性及固定价上架。 | 名称、图标、库存购买。 | `Data/Objects`、物品贴图，以及可选的 `Data/Shops` 固定价库存。可在一个任务中登记多件商品。 |
+| `recipe` | 材料可以是指定物品或整类鱼、蛋、奶、蔬菜、水果。支持默认及技能解锁。 | 解锁、材料消耗、产量。 | 写入制作配方。项目产物可以引用本包物品。 |
+| `cooking` | 两种食材烹饪，可设份数和耕种等级解锁条件。 | 在厨房学习和制作。对比消耗及产物。 | 写入厨房配方。项目可引用新食材和产物。 |
+| `crop` | 向皮埃尔出售种子，可设置成熟天数、再生周期和每次收成范围。 | 买种、按季节播种、成熟和收获。 | 写入种子、作物、库存和种子图标。项目可引用自定义收获物。 |
+| `machine` | 为小桶、罐头瓶或熔炉设置原料、耗时、产量及品质。 | 拒绝测试用的错误原料。用正确原料生产。 | 写入对应机器的加工规则。项目可引用自定义原料与产品。 |
+| `shop` | 选择商店、购买价和限购量，可组合季节、日期与时段。 | 检查购买价。指定了日期或库存时，再检查日期和限购。 | 写入一行库存。商品可引用同包物品和鱼。 |
+| `animal` | 鸡舍动物可指定成熟天数、产出间隔、普通产物与优质产物。 | 购买入住、成年、产蛋和重载。 | `Data/FarmAnimals` 的新动物、动物贴图和商店预览图。鸡舍与产物用原版内容。 |
+| `pet` | 可选择开局、玛妮领养或两者，并指定领养价格。 | 新档选择或玛妮领养。重载后保留外观。 | `Data/Pets` 的猫品种、猫贴图和领养图标。 |
+| `fish` | 可配置水域、季节、时段、天气、运动方式、长度范围和最低钓鱼等级。 | 用普通鱼竿检查条件内钓获和条件外排除。 | `Data/Objects` 中的鱼、`Data/Fish`、`Data/Locations` 的钓获条目和鱼图标。 |
+| `weapon` | 剑、匕首和锤使用各自的原版攻击行为，可配置速度、防御和伤害。 | 购买、装备、挥砍和伤害区间。 | 写入武器、贴图和公会库存。 |
 
 ## 地图、素材和环境
 
-| 模块 | 首版范围 | 游戏内观察 | 本模块负责写入 |
+| 模块 | 已实现玩法 | 游戏内观察 | 本模块负责写入 |
 |---|---|---|---|
-| `map` | 小地图、入口和返回传送。 | 能进入、行走和返回，出入口无传送循环。 | `Data/Locations`、新地图资源和两张地图的传送格。每个入口有明确坐标。 |
-| `furniture` | 一格装饰家具。 | 购买、室内外摆放及读档重载。 | `Data/Furniture`、家具贴图和 `Data/Shops` 的皮埃尔库存。 |
-| `building` | 一栋罗宾建造的 3×2 小屋。 | 菜单显示、耗材、占地、进门和离开。 | `Data/Buildings` 和建筑外观。室内复用原版棚屋。 |
-| `interaction` | 现有 Buildings 图块的点击消息。 | 指定格子显示消息。其他格子保持原有行为。 | `Strings/StringsFromMaps` 的消息和指定地图格的 `Buildings.Action` 属性。 |
-| `forage` | 指定地图与季节的原版采集物。 | 刷新后在符合条件的地点找到物品。 | `Data/Locations` 中指定地点的 `Forage` 条目。 |
-| `weather` | 山谷默认区域的指定日期天气。 | 对比指定日期与相邻日期。用普通日期验收。 | `Data/LocationContexts` 中 `Default` 的天气规则，并调整该规则的列表位置。 |
-| `skin` | 替换原版金枪鱼图标。 | 物品和目标像素。 | `Maps/springobjects` 上金枪鱼的 16×16 区域。 |
-| `portrait` | 替换一个 NPC 的完整六格立绘。 | NPC 对话中的立绘。 | `Portraits/{村民}` 整张立绘。对象限现有村民清单。 |
-| `music` | 指定原版地图的循环音乐。 | 进入、播放、离开和切换。 | `Data/AudioChanges` 的曲目、音频文件和 `Data/Locations` 中指定地点的 `MusicDefault` 字段。 |
+| `map` | 可往返的小地图，可显式允许或禁止种植。 | 能进入、行走和返回，出入口无传送循环。 | `Data/Locations`、新地图资源和两张地图的传送格。每个入口有明确坐标。 |
+| `furniture` | 一格装饰，可限定室内或室外并选择销售商店。 | 购买、室内外摆放及读档重载。 | 写入家具、贴图和指定商店库存。 |
+| `building` | 罗宾可建造的 3×2 小屋，可指定建造天数、木材和额外建材。 | 菜单显示、耗材、占地、进门和离开。 | `Data/Buildings` 和建筑外观。室内复用原版棚屋。 |
+| `interaction` | 地图上的已有建筑层图块支持留言、商店或一次性调查。可按剧情进度开放。 | 调查后换图、过夜，观察后续内容。 | `Maps/*` 的图块动作。`mode=inspect` 使用 `MessageOnce` 登记调查记录。[地图交互](https://stardewvalleywiki.com/Modding:Maps) |
+| `forage` | 为指定地图添加季节性采集物，可要求最低采集等级。 | 刷新后在符合条件的地点找到物品。 | `Data/Locations` 中指定地点的 `Forage` 条目。 |
+| `weather` | 按日期和概率调整默认区域的晴、雨、风、雷雨或雪。 | 对比指定日期与相邻日期。用普通日期验收。 | `Data/LocationContexts` 中 `Default` 的天气规则，并调整该规则的列表位置。 |
+| `skin` | 可替换金枪鱼、河豚、鳀鱼、沙丁鱼、木材、石头和紫水晶的独立图标。 | 物品和目标像素。 | 写入 Maps/springobjects 中所选物品的 16×16 区域。 |
+| `portrait` | 替换一个 NPC 的六格立绘，可指定仅在某季生效。 | NPC 对话中的立绘。 | `Portraits/{村民}` 整张立绘。对象限现有村民清单。 |
+| `music` | 为原版或项目新地图指定背景音乐，选择循环或单次播放。 | 进入、播放、离开和切换。 | `Data/AudioChanges` 的曲目、音频文件和 `Data/Locations` 中指定地点的 `MusicDefault` 字段。 |
 
 地图素材须为有限正交 TMX。地图使用 16×16 格子、`Back` 层和内联图块集。`Back` 与 `Buildings` 层使用 CSV。图块图片在 TMX 中引用 `tiles.png`。地图最大 64×64 格。
 
 ## 运行时扩展
 
-| 模块 | 首版范围 | 附加输入或依赖 | 本模块负责写入 |
+| 模块 | 已实现玩法 | 附加输入或依赖 | 本模块负责写入 |
 |---|---|---|---|
-| `enemy` | 指定原版地图刷一只紫色史莱姆变体。 | Farm Type Manager 1.23.0 或以上。 | FTM 附属包的生成区域与怪物参数。使用原版地图和史莱姆行动。 |
-| `dungeon` | 用户地图、史莱姆、一次击败奖励，以及入口和返回。 | TMX、图块、Farm Type Manager 1.23.0 和 BETAS 3.3.4 或以上。 | `Data/Locations`、地图资源、双向传送、FTM 刷怪附属包和 `Data/TriggerActions` 的击败奖励。 |
-| `skill` | 原版技能经验来源和一次等级奖励。 | BETAS 3.3.4 或以上。 | `Data/TriggerActions` 的经验与奖励触发。技能限原版技能。 |
-| `automation` | 相邻箱子与小桶之间的加工流程。 | Automate 2.2.4 或以上。 | `Data/Machines` 的小桶加工规则。相邻箱子的搬运由 Automate 提供。 |
-| `interface` | 键盘或手柄开关 HUD 信息。 | 本仓库运行时 DLL。 | SMAPI 附属包的 DLL、清单和 HUD 模式配置。 |
-| `balance` | 单人时钟推进倍率。 | 本仓库运行时 DLL。 | SMAPI 附属包的 DLL、清单和时钟模式配置。与 `interface` 使用相同的附属包 ID 后缀。 |
-| `minigame` | 单幕双选题、正确奖励和返回游戏。 | Content Patcher。 | `Data/Events/BusStop` 中的双选事件及其奖励分支。 |
+| `enemy` | 指定刷怪时刻和感知范围，可选择原版行为或巡逻、追击、蓄力、冲刺、冷却。 | Farm Type Manager 1.23.0 或以上。 | FTM 负责生成。rush 行为另写共享运行时的地点与坐标配置。 |
+| `dungeon` | 双向传送战斗地图，可定义刷怪时刻、冲刺行为和首次击败奖励。 | TMX、图块、Farm Type Manager 1.23.0 和 BETAS 3.3.4 或以上。 | `Data/Locations`、地图资源、双向传送、FTM 刷怪附属包和 `Data/TriggerActions` 的击败奖励。 |
+| `skill` | 首次或每日授予指定原版技能经验，达到基础等级后领取一次奖励。 | BETAS 3.3.4 或以上。 | `Data/TriggerActions` 的经验与奖励触发。技能限原版技能。 |
+| `automation` | 相邻箱子为小桶、罐头瓶或熔炉供料和收货，可指定成品数量和品质。 | Automate 2.2.4 或以上。 | 写入被选机器的加工规则。相邻箱子的搬运由 Automate 执行。 |
+| `interface` | 开关 HUD，可指定进入存档时自动显示。 | 本仓库运行时 DLL。 | SMAPI 附属包的 DLL、清单和 HUD 模式配置。 |
+| `balance` | 可调整单人时钟倍率，也可仅在指定地点调整。 | 本仓库运行时 DLL。 | SMAPI 附属包的 DLL、清单和时钟模式配置。与 `interface` 使用相同的附属包 ID 后缀。 |
+| `minigame` | 一次活动容纳 1 至 13 道双选题。逐题指定奖励及正确选项位置。 | Content Patcher。 | 写入公交站问答事件及每轮结算分支。 |
 
 先验证敌人的生成、攻击、击败和掉落。地牢额外验证返回路径与重复击败。成长模块验证升级前后与读档。自动化模块测试箱子满载、原料不足和重复加工。界面模块测试开关、窗口切换和返回标题。时钟模块对比游戏时间和实际耗时，并检查菜单与剧情暂停。小游戏分别测试两种答案。
 
 界面和时钟需要先用本地游戏安装编译共享运行时项目。需要 .NET 6 SDK 或有 .NET 6 目标包的 SDK。用 `--asset 'runtime=运行时DLL路径'` 将产物提供给生成命令。
+
+敌人或地牢选择 `behavior: "rush"` 时，生成的主包和 FTM 包都会声明 `ModFactory.Encounters` 依赖。单独编译 `runtime/encounters/ModFactoryEncounters.csproj`，传入同一个 `GamePath`。将它输出的 `manifest.json` 和 `ModFactoryEncounters.dll` 一起放入游戏的 `Mods/ModFactory.Encounters`。多个内容包共用这一份。FTM 负责生成和掉落，行动由宿主端更新。蓄力开始时锁定冲刺方向，遇到阻挡时提前进入冷却。[FTM 自定义怪物接口](https://github.com/Esca-MMC/FarmTypeManager#custom-monster-classes)
 
 ```powershell
 $GameDir = 'C:\路径\Stardew Valley'

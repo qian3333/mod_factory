@@ -21,13 +21,13 @@ def describe_skills(directory, names):
     return catalog
 
 
-def check_skill_matches(matches, catalog):
+def check_skill_matches(matches, catalog, field="skill_matches"):
     if not isinstance(matches, list):
-        return ["skill_matches 须为数组。"]
+        return [f"{field} 须为数组。"]
     errors = []
     seen = set()
     for index, match in enumerate(matches):
-        label = f"skill_matches[{index}]"
+        label = f"{field}[{index}]"
         if not isinstance(match, dict) or set(match) != {"id", "reason"}:
             errors.append(f"{label} 须包含 id 和 reason。")
             continue

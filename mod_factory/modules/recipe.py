@@ -20,7 +20,8 @@ OBJECTS = {
     "382": "煤炭", "388": "木材", "390": "石头", "709": "硬木", "771": "纤维",
 }
 UNLOCK_SKILLS = {"Farming": "耕种", "Mining": "采矿", "Fishing": "钓鱼", "Foraging": "采集", "Combat": "战斗"}
-PLAN_CONTEXT = {"objects": OBJECTS, "unlock_skills": UNLOCK_SKILLS}
+INGREDIENT_CATEGORIES = {"-4": "任意鱼", "-5": "任意蛋", "-6": "任意奶", "-75": "任意蔬菜", "-79": "任意水果"}
+PLAN_CONTEXT = {"objects": OBJECTS, "ingredient_categories": INGREDIENT_CATEGORIES, "unlock_skills": UNLOCK_SKILLS}
 
 
 def identity_fields(mod_id):
@@ -38,7 +39,7 @@ def check_plan_fields(plan, *, project_outputs=()):
         errors.append("ingredients 须为非空 JSON 对象。键使用原版物品 ID。")
     else:
         for object_id, count in ingredients.items():
-            if object_id not in OBJECTS:
+            if object_id not in OBJECTS and object_id not in INGREDIENT_CATEGORIES:
                 errors.append(f"材料 {object_id!r} 不在支持列表中。")
             if type(count) is not int or not 1 <= count <= 999:
                 errors.append(f"材料 {object_id!r} 的数量须为 1 至 999 的整数。")

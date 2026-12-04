@@ -4,7 +4,7 @@
 
 从自然语言需求生成星露谷物语模组。项目包含 34 个首版内容模块。按模块查看生成范围、素材、依赖和游戏内验收项。 [模块清单](docs/MODULES.md) · [待办](TODO.md)
 
-模型先阅读[星露谷世界概述](context/stardew-valley.md)并拆解需求。它从当前模块注册的 Skill 目录中选择相关 Skill。规划阶段结合 Skill 与模块的支持范围生成方案。数据型模块按方案编译补丁。物品、皮肤和原制作配方继续使用模型制作补丁。程序检查方案、素材与补丁，再输出 ZIP。
+用户输入需求后，模型先阅读世界概述、候选 Skill 正文和模块能力，逐项解释原文并选择 Skill。程序随后按每个实现目标检索 Wiki，把候选摘录和排名交给模型复核。规划和补丁生成只读取已采纳的引文。缺少可靠引文时，明确的玩法仍可按 Skill 和模块约束生成。影响玩法的歧义会进入澄清流程。数据型模块按方案编译，物品、皮肤和原制作配方使用模型编写补丁。程序检查方案、素材与补丁，再输出 ZIP。 [世界概述](context/stardew-valley.md) · [知识库与复核记录](docs/WIKI_KNOWLEDGE.md)
 
 ## 准备
 
@@ -30,6 +30,18 @@ uv --no-cache run python -X utf8 -m mod_factory probe
 
 `config.json` 是 Git 忽略的本地文件。`--base-url`、`--model` 和 `MOD_FACTORY_*` 环境变量优先于文件内的值。工作台通过 HTTP 请求头发送 Key。运行记录保存需求、提示词和模型输出。请将含私有内容的运行记录留在本机。
 
+## 本地 Wiki 知识库
+
+首次使用时，在仓库根目录同步英文 Modding 文档。同步和检索均可在配置模型前执行。
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m mod_factory wiki sync
+uv --no-cache run --offline python -X utf8 -m mod_factory wiki status
+uv --no-cache run --offline python -X utf8 -m mod_factory wiki search "双胞胎 NPC 的周一和雨天日程，最爱紫水晶" --module npc
+```
+
+第一次同步需要联网下载文档。`uv --offline` 只约束 Python 环境解析。索引建好后，`create`、`revise` 和 `project new` 会自动查询本地正文。检索结果含章节、原文、修订号和来源链接。 [版本、更新方式与运行记录](docs/WIKI_KNOWLEDGE.md)
+
 ## 在同一项目中调度多个模块
 
 在仓库根目录打开 PowerShell。下例读取组合用例的原始需求，使用已配置的文本模型规划任务，并导入现有图标。首次运行使用一个新目录。
@@ -42,6 +54,8 @@ uv --no-cache run --offline python -X utf8 -m mod_factory project status --proje
 ```
 
 模型读取世界概述和全部模块的职责。程序先检查需求归属、依赖类型、写入条目、文件冲突和依赖环。每个任务在独立进程中运行。配方可通过 `output_id: {"from":"物品任务ID"}` 引用同包的新物品。查看单个模块的声明可运行 `python -m mod_factory modules --module recipe`。
+
+自动规划会先从玩家原话提取事件好感门槛、角色雨天日程和明确禁止的改动，再核对各任务的实际方案。运行 `project status`，按 `gameplay_conditions.record` 找到原话、预期、方案值和每次修复的记录。状态 `partial` 表示仍有需要另行核对的条件。[玩法条件检查](docs/PROJECT_WORKFLOW.md#玩法条件怎样影响派工)
 
 要生成既能在海滩钓到、又能在威利店里买到的四条腿鱼，用 `fish` 创建鱼种，用 `shop` 引用该鱼。示例提供同一份需求的模型入口和离线复现命令。[四条腿鱼组合用例](examples/playtests/README.md#四条腿鱼既能买又能钓)
 
@@ -191,4 +205,4 @@ uv --no-cache run python -X utf8 -m unittest discover -s tests -v
 
 `mod_factory/modules` 注册内容模块。每个模块提供方案字段、提示词和技能、补丁检查规则及游戏验收方式。`mod_factory/runner.py` 负责共用的模型调用、修复、打包和运行记录。旧运行报告默认走 `item`。商店技能参考了社区 Wiki 和公开模组。 [物品文档](https://stardewvalleywiki.com/Modding:Objects) · [商店示例](https://stardewvalleywiki.com/Modding:Shops#Examples) · [Pets Enhanced Mod 内容包](https://github.com/SunkenLace/PetsEnhancedMod/blob/main/Pets%20Enhanced%20Mod/%5BContent%20Patcher%5D%20Pets%20Enhanced%20Assets/content.json)
 
-添加已有模块可用的 Skill 时，在 `skills/<id>/SKILL.md` 写入 `name` 和单行 `description`，再在模块的 `SKILL_CANDIDATES` 注册 ID。需求拆解阶段只接收目录与描述。模块基础规则通过 `CORE_SKILLS` 加入规划阶段。制作阶段还会加载内容包规则，并按方案补齐商品上架规则。
+添加已有模块可用的 Skill 时，在 `skills/<id>/SKILL.md` 写入 `name` 和单行 `description`，再在模块的 `SKILL_CANDIDATES` 注册 ID。拆解阶段读取候选 Skill 的描述和正文。单模块入口读取指定模块的候选，自动项目读取所有已注册模块的候选。复核和规划阶段读取所选 Skill 及模块的 `CORE_SKILLS`。编写补丁时还会加载内容包规则，并按方案补齐商品上架规则。

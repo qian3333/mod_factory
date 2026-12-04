@@ -61,7 +61,7 @@ uv --no-cache run --offline python -X utf8 -m mod_factory launch --run $ModRun -
 
 ### 3．角色、行走图和立绘指向同一个人吗？
 
-- **准备**　在普通日第一次前往公交站。到坐标 `(4,5)` 附近找戴蓝绿帽、系黄围巾的阿澜。
+- **驻点说明**　原始需求指定的 `(4,5)` 位于原版公交站的可见范围外。第 3 例保留该需求以便复核旧产物。要在测试存档观察角色，可使用驻点为 `(22,5)` 的[阿澜社交用例](#阿澜的日常对白与送礼)。[Wiki 地图说明](https://stardewvalleywiki.com/Modding:Maps#Map_properties)
 - **通过条件**　地图人物完整，脚下没有相邻帧的像素。第一次交谈时显示本包提供的立绘，对白逐字为「等雾散了，我带你认潮线。」在角色数据里核对生日为夏季 17 日。
 - **重载检查**　过夜存档，再退回标题读档。公交站仍只有一位阿澜。首版角色驻留在公交站，本例只验驻点日程。精灵表每帧 16×32，普通对白使用第一个 64×64 立绘格。 [NPC 素材规格](https://stardewvalleywiki.com/Modding:NPC_data)
 
@@ -108,8 +108,89 @@ uv --no-cache run --offline python -X utf8 -m mod_factory project new --project 
 3. 在威利营业时购买一条四条腿鱼。确认钱包减少 100 金，再检查背包中的名称和图标。换一个营业日，确认仍可购买。
 4. 夏季雨天在海滩使用普通鱼竿，避开训练竿和魔法鱼饵。从 9:00 开始尝试，在 16:00 前结束。对照导出数据检查晴天及 16:00 的排除条件。记录成功钓获或实际尝试次数，保留受测 ZIP 的哈希。
 
+## 阿澜的日常对白与送礼
+
+此用例复用第 3 例的精灵表和立绘。可以用固定分工离线生成一个新包。请在仓库根目录运行命令。[需求原文](requests/npc-social.txt) · [固定分工](project-npc-social.plan.json)
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m mod_factory project new --project .\runs\npc-social-local --mod-id Playtest.AlanSocial --request-file .\examples\playtests\requests\npc-social.txt --plan .\examples\playtests\project-npc-social.plan.json --asset 'sprite=.\examples\playtests\assets\alan-walk.png' --asset 'portrait=.\examples\playtests\assets\alan-portrait.png'
+```
+
+1. 将 ZIP 内的 `[CP] Playtest.AlanSocial` 解压到测试环境的 `Mods` 目录。启用 SMAPI 与 Content Patcher。使用单独的测试存档，避免同时加载旧版阿澜占用公交站同一格。
+2. 去公交站的 `22,5` 与阿澜初次交谈。她应提到「等雾散了」。换一个普通日再次交谈，她应说「今天的潮线往东移了。」
+3. 选一个非生日、非节庆的普通日。使用相同的起始存档分别送普通品质紫水晶和石头。每次应只扣除一件。紫水晶对应「它的颜色和退潮前的海一样。」石头对应「这块石头会压坏我的图纸。」为比较好感变化，选择初始好感大于零且未达上限的存档，记录送礼前后的友好度及过夜读档后的结果。
+4. 在 SMAPI 控制台分别运行 `patch export Data/Characters`、`patch export Characters/Dialogue/Playtest.AlanSocial_npc_alan` 和 `patch export Data/NPCGiftTastes`。核对同一角色 ID、喜好和台词。保留受测 ZIP 的哈希。游戏对生日礼物使用单独的对白规则。[NPC 社交条件](https://stardewvalleywiki.com/Modding:NPC_data) · [普通日与生日对白](https://stardewvalleywiki.com/Modding:Dialogue) · [礼物喜好字段](https://stardewvalleywiki.com/Modding:Gift_taste_data)
+
+要从中文需求测试模型，可使用单模块入口。它的输出目录及角色内部 ID 与上面的项目模式不同。`launch` 会打印该运行对应的导出命令。该运行可用 `record-game --run <运行目录>` 配合 `--characters`、`--dialogue-data`、`--gift-tastes` 三个文件参数记录验收结果。
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m mod_factory create --module npc --mod-id Playtest.AlanSocial --request-file .\examples\playtests\requests\npc-social.txt --asset 'sprite=.\examples\playtests\assets\alan-walk.png' --asset 'portrait=.\examples\playtests\assets\alan-portrait.png' --output .\runs\playtests\npc-social
+```
+
+## 阿澜的晴雨日程
+
+路线用例沿用社交用例的模组 ID、角色 ID、素材、对白和礼物喜好。公交站 `(22,5)` 和海滩 `(13,39)` 均见于 Wiki 的阿比盖尔原版日程。游戏用 `spring` 作为常规后备路线，用 `rain` 选择普通雨天路线。每个数字时间表示开始前往下一站，途中由游戏寻路。[Wiki 日程格式与示例](https://stardewvalleywiki.com/Modding:Schedule_data)
+
+在仓库根目录运行以下命令，用固定方案离线打包。若要测试模型拆解同一份需求，使用新的项目目录并省略 `--plan` 参数及其路径。[需求原文](requests/npc-route.txt) · [固定方案](project-npc-route.plan.json)
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m mod_factory project new --project .\runs\npc-route-local --mod-id Playtest.AlanSocial --request-file .\examples\playtests\requests\npc-route.txt --plan .\examples\playtests\project-npc-route.plan.json --asset 'sprite=.\examples\playtests\assets\alan-walk.png' --asset 'portrait=.\examples\playtests\assets\alan-portrait.png'
+```
+
+1. 在独立的测试 Mods 目录加载 SMAPI、Content Patcher 和本次生成的包。同一时间只加载一个阿澜版本。路线包将 `CanVisitIsland` 设为游戏状态查询 `"FALSE"`，以免海岛度假覆盖路线。[Wiki NPC 字段](https://stardewvalleywiki.com/Modding:NPC_data) · [游戏状态查询](https://stardewvalleywiki.com/Modding:Game_state_queries)
+2. 选一个普通晴天。9:00 前在公交站找阿澜。9:00 观察她出发，随后到海滩 `(13,39)` 确认她面朝下。15:00 观察她返程，之后到公交站 `(22,5)` 确认她面朝左。记录实际抵达时刻。
+3. 在普通雨天于上午和下午查看公交站。阿澜应留在 `(22,5)`，面朝下。若她卡住，记录天气、时刻、地图、最后所在格和 SMAPI 日志。
+4. 在 SMAPI 控制台运行 `patch export Characters/schedules/Playtest.AlanSocial_npc_alan`。检查导出文件的 `spring`、`default` 和 `rain`。单模块 `create` 生成的运行可将其实际导出传给 `record-game --schedule-data`，其他必需文件以该运行的 `launch` 输出为准。保留受测 ZIP 哈希与实际走位记录。
+
 ## 素材来源
 
 鱼图标复用仓库里的四条腿鱼样图。行走图、图块和地图为本组用例绘制。阿澜的立绘用内置 ImageGen 生成后按最近邻采样为 64×64，保留透明背景。以下为立绘提示词。
 
 > Original pixel-art game dialogue portrait for a cozy farming RPG. Bust of an adult East Asian woman, lighthouse mapmaker, warm dark-brown bob haircut under a teal knitted beanie with a folded brim, a saffron scarf, teal work jacket, friendly slight smile, looking left in three-quarter view. Square single portrait, unframed transparent background. Design as a crisp low-resolution 64×64 sprite enlarged by integer nearest-neighbor blocks. Bold readable silhouette, 12-color earth and marine palette, hard edges, no lettering, no gradients, no borrowed game characters. Head and shoulders occupy nearly all of the square, a few pixels of breathing room above her cap.
+
+## 一次创建双胞胎、夫妻或好友
+
+以下命令各自调用一次 `project new`。默认读取固定分工和仓库中的图片，可离线生成。运行目录分别为 `runs/ensembles/twins`、`couple` 和 `friends`，各项目的 `releases` 目录保存 ZIP。
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m examples.playtests.ensemble twins
+uv --no-cache run --offline python -X utf8 -m examples.playtests.ensemble couple
+uv --no-cache run --offline python -X utf8 -m examples.playtests.ensemble friends
+```
+
+| 用例 | 打开项目后可以检查什么 |
+|---|---|
+| 双胞胎 | 阿澜和阿潮互认手足。玩家与威利达到两心后，三人在公交站演出。选择潮线，次晨收到到访委托，抵达新地图后接讨伐委托。调查墙上记录还能收到回信。选择补网，次晨收到给威利送纤维的委托。两条路线给威利追加不同的周一对白。阿澜在春季周一去公交站，普通雨天留在观测屋，最爱本包的新鱼。[中文需求](requests/twins.txt) · [12 个任务的分工](project-twins.plan.json) |
+| 夫妻 | 白榆和青苔各有角色记录及素材目录，双方的亲友数据将对方登记为「配偶」。[中文需求](requests/couple.txt) · [分工](project-couple.plan.json) |
+| 三位好友 | 小禾、阿桥和满月各自把另外两位登记为「好友」，共六条有方向的关系。[中文需求](requests/friends.txt) · [分工](project-friends.plan.json) |
+
+角色图片均复用阿澜的示例图。每人有独立的素材别名和包内路径，可以单独换图。运行同一用例时，用 `--project` 指定新的输出目录，或对已有项目使用 `mod_factory project resume`。配置好文本模型后，可以用下面的命令检验模型如何拆解同一份中文需求。
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m examples.playtests.ensemble twins --model-plan --project .\runs\ensembles\twins-model
+```
+
+亲友数据用于通用对白。夫妻样例覆盖两名 NPC 之间的配偶称呼。玩家求婚和婚后生活仍在待办中。[Wiki 角色数据](https://stardewvalleywiki.com/Modding:NPC_data)
+
+## 潮线课
+
+在仓库根目录运行以下命令。它用现有图片和固定方案生成项目。输出目录可以通过 `--project` 指定。要测试已配置的文本模型，可添加 `--model-plan` 并选择新的目录。[中文需求](requests/shoreline.txt) · [完整分工](project-shoreline.plan.json)
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m examples.playtests.ensemble shoreline
+```
+
+1. 阿澜和阿潮是双胞胎。阿澜称原版威利为「师父」，威利称她为「徒弟」。内容包只向威利的亲友字典添加阿澜这一项。[角色数据](https://stardewvalleywiki.com/Modding:NPC_data)
+2. 玩家看过威利赠送鱼竿的原版剧情后，再进入海滩可以遇到三人。选择帮忙，威利增加 25 好感点，他和阿澜分别获得为期三天的话题。选择改天再来，威利当天会回应一次。[原版事件 ID 表](https://stardewmodding.wiki.gg/wiki/List_of_Vanilla_Event_IDs) · [事件指令](https://stardewvalleywiki.com/Modding:Event_data)
+3. 帮忙后次晨接寻物委托。玩家在观测屋 `(5,4)` 找到铜锭，还给阿澜可领 80 金。日志同时加入给威利送纤维、去山区勘察两项委托。[原版任务字段](https://stardewvalleywiki.com/Modding:Quest_data)
+4. 夏季 17 日阿澜去海滩。春季周一，任一玩家与她达到四心后，她去观测屋。游戏按日程优先级处理天气和特殊日期。[日程键与选择顺序](https://stardewvalleywiki.com/Modding:Schedule_data)
+
+示例素材复用阿澜图片。压缩包的静态检查可在本机完成。游戏内的台词播放、地图寻路和日志结算仍需在存档中观察。
+
+## 阿澜的标石任务和雨夜问答
+
+四个任务共用角色与物品 ID。阿澜在夏季 5 日发出委托，玩家交付三块石头可领 100 金，并在次日收到一条四条腿鱼。雨夜事件复用阿澜，包含移动、两条结局、每日 20% 概率和七天冷却。固定方案使用目录中已有的三张 PNG，可离线构建。[需求原文](requests/tide-story.txt) · [四模块方案](project-tide-story.plan.json)
+
+```powershell
+uv --no-cache run --offline python -X utf8 -m mod_factory project new --project .\runs\alan-tide-story --mod-id Demo.TideStory --request-file .\examples\playtests\requests\tide-story.txt --plan .\examples\playtests\project-tide-story.plan.json --asset 'sprite=.\examples\playtests\assets\alan-walk.png' --asset 'portrait=.\examples\playtests\assets\alan-portrait.png' --asset 'fish=.\examples\playtests\assets\four-legged-fish.png'
+```

@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 from . import game
+from . import wiki
+from .wiki_index import sync as sync_wiki
 from .project import project_command
 from .project_plan import contract
 from .content import identity, valid_mod_id, valid_text
@@ -76,6 +78,15 @@ def parse_args(argv):
     api_options(probe)
     catalog = commands.add_parser("modules", help="查看模块、素材规格和样例")
     catalog.add_argument("--module", choices=MODULES)
+    knowledge = commands.add_parser("wiki", help="同步或检索本地 Modding Wiki 正文")
+    ops = knowledge.add_subparsers(dest="operation", required=True)
+    sync = ops.add_parser("sync", help="下载页面并重建本地索引")
+    sync.add_argument("--source", choices=("mirror", "official"), default="mirror")
+    ops.add_parser("status", help="查看本地版本、页数和来源")
+    search = ops.add_parser("search", help="按中文需求或英文字段检索正文")
+    search.add_argument("request")
+    search.add_argument("--module", choices=MODULES)
+    search.add_argument("--limit", type=int, default=5)
     project_options(commands.add_parser("project", help="规划、执行和恢复多模块项目"))
     brief = commands.add_parser("describe-image", help="生成独立的图片描述 JSON")
     run_options(brief, price_constraints=False)
@@ -249,6 +260,8 @@ def run_build(args):
     run = Run(args.output.resolve(), configured_provider(args), args.retries, module)
     print(f"运行目录 {run.path}", flush=True)
     report = build(run, request, settings, image_mode, images, previous, allowed, entry, requirements, description)
+    if "not_synced" in report.get("wiki", {}).get("lookup_status", ()):
+        print("本次运行缺少 Wiki 索引。运行 wiki sync 后，新运行可检索正文。", file=sys.stderr)
     if report["status"] != "built":
         raise RunError(report["message"])
     print(f"静态检查通过，游戏验收待完成。\nZIP {run.path / report['zip']}")
@@ -300,6 +313,15 @@ def list_modules(selected):
 def main(argv=None):
     args = parse_args(argv)
     try:
+        if args.command == "wiki":
+            if args.operation == "sync":
+                result = sync_wiki(args.source)
+            elif args.operation == "search":
+                result = wiki.search(args.request, args.module, args.limit)
+            else:
+                result = wiki.status()
+            print(json_text(result), end="")
+            return 0
         if args.command == "project":
             if not 1 <= getattr(args, "task_timeout", 1) <= 86400:
                 raise ValueError("任务时限须为 1 至 86400 秒。")

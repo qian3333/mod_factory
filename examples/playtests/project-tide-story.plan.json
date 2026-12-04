@@ -1,0 +1,164 @@
+{
+  "tasks": [
+    {
+      "id": "alan",
+      "module": "npc",
+      "goals": [
+        "阿澜住在公交站，夏季17日生日。周一达到四心后可以问她潮线。"
+      ],
+      "spec": {
+        "name": "阿澜",
+        "description": "在公交站记潮线的制图师。",
+        "birth_season": "Summer",
+        "birth_day": 17,
+        "home_x": 22,
+        "home_y": 5,
+        "gender": "Female",
+        "greeting": "你也来等潮吗？",
+        "daily_line": "我今天又记了一道潮线。",
+        "topics": [
+          {
+            "weekday": "Mon",
+            "hearts": 4,
+            "prompt": "想问什么？",
+            "answers": [
+              {
+                "label": "今天的潮线",
+                "reply": "它往东移了一格。"
+              },
+              {
+                "label": "下次再问",
+                "reply": "明天见。"
+              }
+            ]
+          }
+        ]
+      },
+      "assets": {
+        "sprite": "sprite",
+        "portrait": "portrait"
+      },
+      "depends_on": []
+    },
+    {
+      "id": "tidefish",
+      "module": "fish",
+      "goals": [
+        "夏季雨天9点到16点，海滩可以钓到四条腿鱼。"
+      ],
+      "spec": {
+        "name": "四条腿鱼",
+        "description": "它用四只小脚踩着潮水。",
+        "location": "Beach",
+        "season": "Summer",
+        "start": 900,
+        "end": 1600,
+        "weather": "rainy",
+        "difficulty": 40,
+        "chance": 40,
+        "price": 40,
+        "movement": "dart",
+        "min_level": 1
+      },
+      "assets": {
+        "icon": "fish"
+      },
+      "depends_on": []
+    },
+    {
+      "id": "delivery",
+      "module": "quest",
+      "goals": [
+        "夏季5日在公交站和阿澜会面。给她送3块石头，她付100金，再寄来一条四条腿鱼。"
+      ],
+      "spec": {
+        "name": "潮线标石",
+        "description": "你能帮我捡三块石头来标记潮线吗？",
+        "season": "Summer",
+        "day": 5,
+        "offer": "meeting",
+        "npc": {
+          "from": "alan"
+        },
+        "item_id": "390",
+        "count": 3,
+        "reward": 100,
+        "reward_item": {
+          "from": "tidefish"
+        },
+        "reward_count": 1,
+        "objective": "把三块石头交给阿澜。",
+        "thanks": "标石够用了，我明天寄一条鱼给你。"
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "rain",
+      "module": "event",
+      "goals": [
+        "雨夜18点到23点进入公交站有20%概率遇到阿澜。她走近询问要去哪里，两个回答各有结局，七天后才能再次遇见。"
+      ],
+      "spec": {
+        "name": "雨夜看潮",
+        "description": "阿澜站在公交站等你。",
+        "location": "BusStop",
+        "x": 22,
+        "y": 7,
+        "guest": {
+          "from": "alan"
+        },
+        "guest_x": 22,
+        "guest_y": 5,
+        "line": "雨水顺着路边的石头流下来。",
+        "weather": "rainy",
+        "start": 1800,
+        "end": 2300,
+        "chance": 20,
+        "cooldown_days": 7,
+        "steps": [
+          {
+            "kind": "move",
+            "actor": "guest",
+            "dx": 0,
+            "dy": 1,
+            "facing": 2
+          },
+          {
+            "kind": "say",
+            "text": "今晚要去哪里？"
+          }
+        ],
+        "question": "你想做什么？",
+        "branches": [
+          {
+            "label": "去海边",
+            "steps": [
+              {
+                "kind": "face",
+                "actor": "guest",
+                "facing": 1
+              },
+              {
+                "kind": "say",
+                "text": "沿着灯走，别踩湿了图纸。"
+              }
+            ]
+          },
+          {
+            "label": "先回家",
+            "steps": [
+              {
+                "kind": "say",
+                "text": "好，明天再来看水位。"
+              }
+            ]
+          }
+        ]
+      },
+      "assets": {},
+      "depends_on": []
+    }
+  ],
+  "uncovered": []
+}

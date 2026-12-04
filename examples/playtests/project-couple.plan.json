@@ -1,0 +1,38 @@
+{
+  "tasks": [
+    {
+      "id": "baiyu",
+      "module": "npc",
+      "goals": ["新增一对夫妻，木匠白榆和园丁青苔。"],
+      "spec": {
+        "name": "白榆",
+        "description": "修木门的木匠。",
+        "birth_season": "Summer",
+        "birth_day": 4,
+        "home_x": 21,
+        "home_y": 5,
+        "greeting": "我在等青苔收工。"
+      },
+      "assets": {"sprite": "baiyu_walk", "portrait": "baiyu_face"},
+      "depends_on": []
+    },
+    {
+      "id": "qingtai",
+      "module": "npc",
+      "goals": ["新增一对夫妻，木匠白榆和园丁青苔。"],
+      "spec": {
+        "name": "青苔",
+        "description": "照看花圃的园丁。",
+        "birth_season": "Summer",
+        "birth_day": 12,
+        "home_x": 22,
+        "home_y": 5,
+        "greeting": "白榆给花架换了木头。"
+      },
+      "assets": {"sprite": "qingtai_walk", "portrait": "qingtai_face"},
+      "depends_on": []
+    }
+  ],
+  "groups": [{"kind": "couple", "members": ["baiyu", "qingtai"]}],
+  "uncovered": []
+}

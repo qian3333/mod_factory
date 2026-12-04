@@ -2,7 +2,7 @@
 
 阅读 `request`、`intent`、星露谷世界概述和 `targets`。选择要替换的原版贴图。
 以用户原文为准。区分替换原版贴图和新增内容。
-本模块支持一个原版物品的 16×16 贴图。若请求指定了其他目标，返回 `unsupported` 和 `reason`。
+每次可替换 targets 中一种物品的 16×16 图标。请求指定清单外目标时，返回 `unsupported` 和 `reason`。
 若目标含糊且无法确认，返回 `needs_input` 和 `reason`。
 
 如果有 `previous_skin`，沿用旧方案。只修改 `allowed_fields` 中用户指定的字段。

@@ -7,7 +7,10 @@ PLAN_KEY = "skin"
 PLAN_FIELDS = ("name", "description", "target_id")
 ICON = "assets/skin.png"
 TARGET = "Maps/springobjects"
-TARGETS = {"tuna": {"name": "金枪鱼", "target": TARGET, "area": {"X": 160, "Y": 80, "Width": 16, "Height": 16}}}
+SPRITES = {"tuna": ("金枪鱼", 130), "pufferfish": ("河豚", 128), "anchovy": ("鳀鱼", 129),
+           "sardine": ("沙丁鱼", 131), "wood": ("木材", 388), "stone": ("石头", 390), "amethyst": ("紫水晶", 66)}
+TARGETS = {key: {"name": name, "target": TARGET, "area": {"X": index % 24 * 16, "Y": index // 24 * 16,
+           "Width": 16, "Height": 16}} for key, (name, index) in SPRITES.items()}
 PLAN_CONTEXT = {"targets": TARGETS}
 PROMPTS = {"plan": "skin-plan", "author": "skin-author"}
 CORE_SKILLS = ("stardew-skins",)
@@ -26,7 +29,7 @@ def check_plan_fields(skin):
         return [f"skin 须包含这些字段 {', '.join(PLAN_FIELDS)}。"]
     target = skin.get("target_id")
     if not isinstance(target, str) or target not in TARGETS:
-        return ["skin.target_id 须为 tuna。"]
+        return ["skin.target_id 须为 targets 清单中的贴图键。"]
     return []
 
 

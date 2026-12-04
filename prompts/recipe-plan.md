@@ -1,7 +1,7 @@
 # 规划星露谷制作配方
 
 阅读 `request`、`intent` 和星露谷世界概述。为玩家设计一条制作菜单配方。
-从 `objects` 选择原版材料和产物。保留用户指定的数量和解锁条件。
+从 `objects` 选择原版材料和产物。任意同类材料可使用 `ingredient_categories` 中的负数 ID。保留用户指定的数量和解锁条件。
 若某个材料或产物无法确认，返回 `needs_input` 并给出 `reason`。
 若需求超出支持范围，返回 `unsupported` 并给出 `reason`。例如烹饪、机器加工、新物品、配方出售或事件解锁。
 若提供 `previous_recipe`，沿用旧方案。只修改 `allowed_fields` 中用户要求的字段。

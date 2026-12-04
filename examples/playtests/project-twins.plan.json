@@ -1,0 +1,249 @@
+{
+  "tasks": [
+    {
+      "id": "alan",
+      "module": "npc",
+      "goals": ["新增双胞胎阿澜和阿潮，两人夏季十七日同生日。", "阿澜住在观测屋，平日去海滩，春季周一改去公交站，雨天留在屋内。她最爱新鱼。"],
+      "spec": {
+        "name": "阿澜",
+        "description": "记录潮线的制图师。",
+        "birth_season": "Summer",
+        "birth_day": 17,
+        "home_x": 4,
+        "home_y": 5,
+        "greeting": "你好，我叫阿澜。",
+        "home_location": {"from": "hut"},
+        "spring_fallback": "season_only",
+        "routes": [
+          {
+            "key": "default",
+            "stops": [
+              {"time": 610, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2},
+              {"time": 900, "location": "Beach", "x": 13, "y": 39, "facing": 2},
+              {"time": 1600, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2}
+            ]
+          },
+          {
+            "key": "spring_Mon",
+            "stops": [
+              {"time": 610, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2},
+              {"time": 900, "location": "BusStop", "x": 22, "y": 5, "facing": 2},
+              {"time": 1600, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2}
+            ]
+          },
+          {"key": "rain", "stops": [{"time": 610, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2}]}
+        ],
+        "gifts": [{"item_id": {"from": "tidefish"}, "taste": "love", "response": "这四枚小脚印终于对上了！"}]
+      },
+      "assets": {"sprite": "alan_walk", "portrait": "alan_face"},
+      "depends_on": []
+    },
+    {
+      "id": "chao",
+      "module": "npc",
+      "goals": ["新增双胞胎阿澜和阿潮，两人夏季十七日同生日。"],
+      "spec": {
+        "name": "阿潮",
+        "description": "替威利修网的人。",
+        "birth_season": "Summer",
+        "birth_day": 17,
+        "home_x": 21,
+        "home_y": 5,
+        "greeting": "阿澜看潮线，我看渔网。"
+      },
+      "assets": {"sprite": "chao_walk", "portrait": "chao_face"},
+      "depends_on": []
+    },
+    {
+      "id": "hut",
+      "module": "map",
+      "goals": ["从镇上可以走进观测屋，再原路返回。"],
+      "spec": {
+        "name": "观测屋",
+        "description": "放着潮汐记录的屋子。",
+        "gate": "Town",
+        "gate_x": 29,
+        "gate_y": 67,
+        "return_x": 29,
+        "return_y": 68,
+        "arrive_x": 3,
+        "arrive_y": 4,
+        "exit_x": 2,
+        "exit_y": 3
+      },
+      "assets": {"map": "room", "tiles": "tiles"},
+      "depends_on": []
+    },
+    {
+      "id": "tidefish",
+      "module": "fish",
+      "goals": ["新增夏季雨天可在海边钓到的四条腿鱼。"],
+      "spec": {
+        "name": "四条腿鱼",
+        "description": "留下四枚脚印的紫色海鱼。",
+        "location": "Beach",
+        "season": "Summer",
+        "weather": "rainy",
+        "start": 900,
+        "end": 1600,
+        "difficulty": 40,
+        "chance": 40,
+        "price": 40
+      },
+      "assets": {"icon": "fish"},
+      "depends_on": []
+    },
+    {
+      "id": "meeting",
+      "module": "event",
+      "goals": ["和威利达到两心后，双胞胎和威利在公交站碰面。玩家选择调查潮线或帮忙补网，三人各自发言。"],
+      "spec": {
+        "name": "潮线与渔网",
+        "friend": "Willy",
+        "hearts": 2,
+        "description": "威利请双胞胎和你商量今天的工作。",
+        "location": "BusStop",
+        "x": 22,
+        "y": 7,
+        "line": "威利摊开一张潮汐图。",
+        "cast": [
+          {"alias": "alan", "npc": {"from": "alan"}, "x": 22, "y": 5, "facing": 2},
+          {"alias": "chao", "npc": {"from": "chao"}, "x": 21, "y": 5, "facing": 1},
+          {"alias": "willy", "npc": "Willy", "x": 23, "y": 6, "facing": 3}
+        ],
+        "steps": [
+          {"kind": "say", "actor": "willy", "text": "有两件事要忙。"},
+          {"kind": "move", "actor": "chao", "dx": 0, "dy": 1, "facing": 1},
+          {"kind": "say", "actor": "chao", "text": "我的网破了。"},
+          {"kind": "say", "actor": "alan", "text": "屋里还有昨天的水位记录。"}
+        ],
+        "question": "你想帮谁？",
+        "branches": [
+          {"label": "调查潮线", "outcome": "survey", "steps": [{"kind": "say", "actor": "alan", "text": "先去观测屋看看。"}]},
+          {"label": "帮忙补网", "outcome": "mend", "steps": [{"kind": "say", "actor": "willy", "text": "明天我把要用的材料写给你。"}]}
+        ]
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "visit",
+      "module": "quest",
+      "goals": ["选潮线，次晨收到前往观测屋的委托，抵达后领二十五金。"],
+      "spec": {
+        "name": "去观测屋",
+        "description": "请到屋里核对潮线。",
+        "kind": "visit",
+        "destination": {"from": "hut"},
+        "objective": "进入观测屋。",
+        "reward": 25,
+        "after_choice": {"from": "meeting", "outcome": "survey"},
+        "next_quest": {"from": "slimes"}
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "slimes",
+      "module": "quest",
+      "goals": ["抵达后接到第二项任务，击败两只绿色史莱姆，奖励五十金。"],
+      "spec": {
+        "name": "清理史莱姆",
+        "description": "请清理两只绿色史莱姆。",
+        "offer": "chain",
+        "kind": "slay",
+        "monster": "Green_Slime",
+        "count": 2,
+        "objective": "击败两只绿色史莱姆。",
+        "reward": 50
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "mend",
+      "module": "quest",
+      "goals": ["选渔网，次晨收到给威利两份纤维的委托，奖励四十金。"],
+      "spec": {
+        "name": "修补渔网",
+        "description": "请给我两份纤维修补渔网。",
+        "kind": "delivery",
+        "npc": "Willy",
+        "item_id": "771",
+        "count": 2,
+        "thanks": "网眼合上了。",
+        "objective": "给威利两份纤维。",
+        "reward": 40,
+        "after_choice": {"from": "meeting", "outcome": "mend"}
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "notice",
+      "module": "interaction",
+      "goals": ["选择潮线后，可以调查观测屋墙上的记录。"],
+      "spec": {
+        "name": "潮线记录",
+        "description": "读一次观测记录。",
+        "location": {"from": "hut"},
+        "x": 2,
+        "y": 2,
+        "message": "昨日水位比往年高了一格。",
+        "mode": "inspect",
+        "after_choice": {"from": "meeting", "outcome": "survey"}
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "postcard",
+      "module": "mail",
+      "goals": ["调查过记录后，次晨收到阿澜寄的一条新鱼。"],
+      "spec": {
+        "name": "潮线回信",
+        "description": "阿澜寄来的观测样本。",
+        "letter": "谢谢你帮我核过水位，这条鱼送给你。",
+        "item_id": {"from": "tidefish"},
+        "count": 1,
+        "after_inspection": {"from": "notice"}
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "willy_survey",
+      "module": "dialogue",
+      "goals": ["选潮线后，威利周一和你聊水位。"],
+      "spec": {
+        "name": "谈潮线",
+        "description": "威利记得玩家的选择。",
+        "npc": "Willy",
+        "weekday": "Mon",
+        "hearts": "0",
+        "line": "今年水位有些特别。",
+        "after_choice": {"from": "meeting", "outcome": "survey"}
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "willy_mend",
+      "module": "dialogue",
+      "goals": ["选渔网后，威利周一和你聊补网。"],
+      "spec": {
+        "name": "谈渔网",
+        "description": "威利记得玩家的选择。",
+        "npc": "Willy",
+        "weekday": "Mon",
+        "hearts": "0",
+        "line": "网眼都补好了。",
+        "after_choice": {"from": "meeting", "outcome": "mend"}
+      },
+      "assets": {},
+      "depends_on": []
+    }
+  ],
+  "groups": [{"kind": "twins", "members": ["alan", "chao"]}],
+  "uncovered": []
+}

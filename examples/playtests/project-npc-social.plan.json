@@ -1,0 +1,25 @@
+{
+  "tasks": [
+    {
+      "id": "alan",
+      "module": "npc",
+      "goals": [
+        "新增女制图师「阿澜」。使用提供的行走图和立绘。她常驻公交站 22,5，生日是夏季 17 日。",
+        "初见时说「等雾散了，我带你认潮线。」平日说「今天的潮线往东移了。」",
+        "她最爱紫水晶，普通日收到时说「它的颜色和退潮前的海一样。」她憎恶石头，普通日收到时说「这块石头会压坏我的图纸。」"
+      ],
+      "spec": {
+        "name": "阿澜", "description": "在公交站记录潮线的制图师。",
+        "birth_season": "Summer", "birth_day": 17, "home_x": 22, "home_y": 5, "gender": "Female",
+        "greeting": "等雾散了，我带你认潮线。", "daily_line": "今天的潮线往东移了。",
+        "gifts": [
+          {"item_id": "66", "taste": "love", "response": "它的颜色和退潮前的海一样。"},
+          {"item_id": "390", "taste": "hate", "response": "这块石头会压坏我的图纸。"}
+        ]
+      },
+      "assets": {"sprite": "sprite", "portrait": "portrait"},
+      "depends_on": []
+    }
+  ],
+  "uncovered": []
+}

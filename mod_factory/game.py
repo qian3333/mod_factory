@@ -19,7 +19,7 @@ def exports_for_run(module, report):
 def stage_test(run_dir, game_dir, patcher_dir, dependency_dirs=()):
     report = read_json(run_dir / "report.json")
     module = report_module(report)
-    source = verified_pack(run_dir, report)
+    source = verified_pack(run_dir, report, verify_archive=True)
     exe = game_dir / "StardewModdingAPI.exe"
     if not exe.is_file():
         raise RunError("游戏目录缺少 StardewModdingAPI.exe。请先安装 Windows 版 SMAPI。")
@@ -88,7 +88,7 @@ def launch(session, exe):
 def record_test(run_dir, args):
     report = read_json(run_dir / "report.json")
     module = report_module(report)
-    pack_path = verified_pack(run_dir, report)
+    pack_path = verified_pack(run_dir, report, verify_archive=True)
     export_specs = exports_for_run(module, report)
     paths = {name: getattr(args, name) for name in export_specs}
     missing = [f"--{name}" for name, path in paths.items() if path is None]

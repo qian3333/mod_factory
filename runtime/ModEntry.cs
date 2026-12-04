@@ -11,6 +11,8 @@ public sealed class RuntimeConfig
     public string PanelText { get; set; } = "";
     public string ToggleKey { get; set; } = "F8";
     public int ClockPercent { get; set; } = 100;
+    public bool ShowOnLoad { get; set; }
+    public string? ClockLocation { get; set; }
 }
 
 public sealed class ModEntry : Mod
@@ -31,6 +33,7 @@ public sealed class ModEntry : Mod
             toggle = Enum.TryParse(config.ToggleKey, out SButton button) ? button : SButton.F8;
             helper.Events.Input.ButtonPressed += TogglePanel;
             helper.Events.Display.RenderedHud += DrawPanel;
+            helper.Events.GameLoop.SaveLoaded += (_, _) => panelVisible = config.ShowOnLoad;
             helper.Events.GameLoop.ReturnedToTitle += (_, _) => panelVisible = false;
             return;
         }
@@ -61,9 +64,10 @@ public sealed class ModEntry : Mod
             SpriteText.drawString(e.SpriteBatch, config.PanelText, 24, 72);
     }
 
-    private static bool CanChangeClock()
+    private bool CanChangeClock()
     {
-        return Context.IsWorldReady && Context.IsPlayerFree && !Context.IsMultiplayer;
+        return Context.IsWorldReady && Context.IsPlayerFree && !Context.IsMultiplayer
+            && (config.ClockLocation is null || config.ClockLocation == Game1.currentLocation.Name);
     }
 
     private void CaptureClock(object? sender, UpdateTickingEventArgs e)

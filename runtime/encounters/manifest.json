@@ -1,0 +1,9 @@
+{
+  "Name": "Mod Factory Encounters",
+  "Author": "ModFactory",
+  "Version": "1.0.0",
+  "Description": "Runs the patrol and charge behavior for generated Farm Type Manager encounters.",
+  "UniqueID": "ModFactory.Encounters",
+  "MinimumApiVersion": "4.4.0",
+  "EntryDll": "ModFactoryEncounters.dll"
+}

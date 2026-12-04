@@ -1,0 +1,175 @@
+{
+  "tasks": [
+    {
+      "id": "alan",
+      "module": "npc",
+      "goals": ["新增双胞胎阿澜和阿潮，夏季十七日同生日。", "阿澜称威利为师父，威利称她为徒弟。夏季十七日她去海滩，春季周一和她达到四心后，她去观测屋。其他普通日留在公交站。"],
+      "spec": {
+        "name": "阿澜",
+        "description": "跟着师父学会了看潮线。",
+        "birth_season": "Summer",
+        "birth_day": 17,
+        "home_x": 22,
+        "home_y": 5,
+        "greeting": "跟着师父学会了看潮线。",
+        "contacts": [{"npc": "Willy", "calls_them": "师父", "called_by_them": "徒弟"}],
+        "spring_fallback": "season_only",
+        "routes": [
+          {"key": "default", "stops": [{"time": 610, "location": "BusStop", "x": 22, "y": 5, "facing": 2}]},
+          {
+            "key": "summer",
+            "day": 17,
+            "stops": [
+              {"time": 610, "location": "BusStop", "x": 22, "y": 5, "facing": 2},
+              {"time": 900, "location": "Beach", "x": 13, "y": 39, "facing": 2}
+            ]
+          },
+          {
+            "key": "spring_Mon",
+            "min_hearts": 4,
+            "stops": [
+              {"time": 610, "location": "BusStop", "x": 22, "y": 5, "facing": 2},
+              {"time": 900, "location": {"from": "hut"}, "x": 4, "y": 5, "facing": 2}
+            ]
+          }
+        ]
+      },
+      "assets": {"sprite": "alan_walk", "portrait": "alan_face"},
+      "depends_on": []
+    },
+    {
+      "id": "chao",
+      "module": "npc",
+      "goals": ["新增双胞胎阿澜和阿潮，夏季十七日同生日。"],
+      "spec": {
+        "name": "阿潮",
+        "description": "我替阿澜保管图纸。",
+        "birth_season": "Summer",
+        "birth_day": 17,
+        "home_x": 21,
+        "home_y": 5,
+        "greeting": "我替阿澜保管图纸。"
+      },
+      "assets": {"sprite": "chao_walk", "portrait": "chao_face"},
+      "depends_on": []
+    },
+    {
+      "id": "hut",
+      "module": "map",
+      "goals": ["从镇上可进入观测屋。"],
+      "spec": {
+        "name": "观测屋",
+        "description": "用来记潮位的小屋。",
+        "gate": "Town",
+        "gate_x": 29,
+        "gate_y": 67,
+        "return_x": 29,
+        "return_y": 68,
+        "arrive_x": 3,
+        "arrive_y": 4,
+        "exit_x": 2,
+        "exit_y": 3
+      },
+      "assets": {"map": "room", "tiles": "tiles"},
+      "depends_on": []
+    },
+    {
+      "id": "lesson",
+      "module": "event",
+      "goals": ["玩家看过威利赠送鱼竿的原版事件后，阿澜、阿潮和威利在海滩碰面。选择帮忙，威利好感增加二十五点，他和阿澜有三天的后续话题。选择改天再来，威利只在当天回应。"],
+      "spec": {
+        "name": "潮线课",
+        "description": "威利请双胞胎寻找标尺丢失的配重。",
+        "after_event": "739330",
+        "location": "Beach",
+        "x": 13,
+        "y": 38,
+        "line": "威利弯腰寻找标尺的铜制配重。",
+        "cast": [
+          {"alias": "willy", "npc": "Willy", "x": 13, "y": 39, "facing": 0},
+          {"alias": "alan", "npc": {"from": "alan"}, "x": 12, "y": 38, "facing": 1},
+          {"alias": "chao", "npc": {"from": "chao"}, "x": 14, "y": 38, "facing": 3}
+        ],
+        "steps": [{"kind": "say", "actor": "chao", "text": "昨天还在屋里呢。"},{"kind": "say", "actor": "willy", "text": "愿意陪我们找一找吗？"}],
+        "question": "要帮忙吗？",
+        "branches": [
+          {
+            "label": "帮忙",
+            "outcome": "help",
+            "steps": [{"kind": "say", "actor": "alan", "text": "我明早把地点写信告诉你。"}],
+            "topic_days": 3,
+            "reactions": [{"actor": "willy", "points": 25, "line": "那块铜锭给标尺配重，我惦记着呢。"},{"actor": "alan", "line": "谢谢你愿意帮师父找配重。"}]
+          },
+          {
+            "label": "改天再来",
+            "outcome": "later",
+            "steps": [{"kind": "say", "actor": "willy", "text": "好，咱们改天见。"}],
+            "topic_days": 0,
+            "reactions": [{"actor": "willy", "line": "今天潮水挺急，改天也好。"}]
+          }
+        ]
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "weight",
+      "module": "quest",
+      "goals": ["选择帮忙后，次晨收到寻物委托。在观测屋五、四格拾回铜锭交给阿澜，领八十金并同时开启两项委托。"],
+      "spec": {
+        "name": "丢失的配重",
+        "description": "请替我找回观测屋里的铜锭。",
+        "kind": "lost",
+        "after_choice": {"from": "lesson", "outcome": "help"},
+        "npc": {"from": "alan"},
+        "item_id": "334",
+        "destination": {"from": "hut"},
+        "find_x": 5,
+        "find_y": 4,
+        "thanks": "有了配重又能记潮线了！",
+        "objective": "在观测屋找到铜锭，交给阿澜。",
+        "reward": 80,
+        "next_quests": [{"quest": {"from": "net"}},{"quest": {"from": "level"}}]
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "net",
+      "module": "quest",
+      "goals": ["一项是给威利送两份纤维，领四十金。"],
+      "spec": {
+        "name": "补网线",
+        "description": "两份纤维就够了。",
+        "kind": "delivery",
+        "offer": "chain",
+        "npc": "Willy",
+        "item_id": "771",
+        "count": 2,
+        "objective": "给威利送两份纤维。",
+        "thanks": "够用了。",
+        "reward": 40
+      },
+      "assets": {},
+      "depends_on": []
+    },
+    {
+      "id": "level",
+      "module": "quest",
+      "goals": ["另一项是去山区查看水位，领三十金。"],
+      "spec": {
+        "name": "山塘水位",
+        "description": "请去山区查看水位。",
+        "kind": "visit",
+        "offer": "chain",
+        "destination": "Mountain",
+        "objective": "前往山区。",
+        "reward": 30
+      },
+      "assets": {},
+      "depends_on": []
+    }
+  ],
+  "groups": [{"kind": "twins", "members": ["alan", "chao"]}],
+  "uncovered": []
+}

@@ -7,10 +7,15 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from .content import check_candidate
+from . import guidance
+from .gameplay_conditions import Target
+from .intent import PROJECT_PRICE_FIELDS, check_project_prices
 from .modules import MODULES, item, recipe
+from .modules.world import map_asset_errors, map_planning_context, map_point_errors
 from .project_plan import checked_assignments, contract
+from .project_story import GROUP_LABELS
 from .provider import ChatProvider, ProviderError
-from .runner import Run, RunError, json_text, sha256, write_json
+from .runner import GameplayAudit, Run, RunError, blocking_question, interpret, json_text, review_guidance, sha256, write_json
 
 
 def retry_delay(value):
@@ -43,26 +48,171 @@ class Planner:
     PROMPTS = {}
 
 
+def routed_prices(run, intent, evidence, answers):
+    goals = evidence["goals"]
+    active = {g["id"] for g in goals if g["kind"] == "implement" and g["module"] in PROJECT_PRICE_FIELDS}
+    changed = {g["id"] for g in goals if g["id"] in active and g.get("review_action") == "rematch"}
+    kept = [p for p in intent["prices"] if p["entry"] in active - changed]
+    if not changed:
+        return kept
+    targets = [{k: g[k] for k in ("id", "quote", "meaning", "module")} for g in goals if g["id"] in changed]
+
+    def issues(result):
+        if not isinstance(result, dict) or set(result) != {"prices"} or not isinstance(result["prices"], list):
+            return ["请返回仅含 prices 数组的对象。"]
+        for price in result["prices"]:
+            if not isinstance(price, dict) or not isinstance(price.get("entry"), str) or price["entry"] not in changed:
+                return ["本轮只复核改选模块或 Skill 的目标。entry 须为 targets 中的编号。"]
+        return check_project_prices([*kept, *result["prices"]], goals, evidence["request"])
+
+    result = run.ask("project-prices", {"request": evidence["request"], "targets": targets, "answers": answers,
+                     "requirements": intent["requirements"], "kept": kept, "price_fields": PROJECT_PRICE_FIELDS}, issues)
+    return [*kept, *result["prices"]]
+
+
+def planning_maps(job):
+    grids = {}
+    by_digest = {}
+    for alias, digest in job["assets"].items():
+        if digest not in by_digest:
+            path = Path(job["root"]) / "assets" / digest
+            by_digest[digest] = None
+            if not path.is_file() or path.stat().st_size > 2_000_000:
+                continue
+            data = path.read_bytes()
+            if sha256(data) == digest:
+                by_digest[digest] = map_planning_context(data)
+        if by_digest[digest] is not None:
+            grids[alias] = by_digest[digest]
+    return grids
+
+
 def plan_project(job, directory, provider):
+    run = Run(directory, provider, job["retries"], Planner)
+    request = job["request"]
+    inputs = {"request": request, "assets": list(job["assets"]), "group_kinds": GROUP_LABELS, "answers": job.get("answers", [])}
+    intent = interpret(run, request, MODULES, inputs, directory)
+    evidence = review_guidance(directory, request, intent["goals"], run, constraints=intent["requirements"],
+                               context={"answers": inputs["answers"]})
+    question = blocking_question(evidence)
+    if question:
+        return {"question": question}
+    prices = routed_prices(run, intent, evidence, inputs["answers"])
+    evidence["prices"] = prices
+    write_json(directory / "wiki.json", evidence)
+    routed = {**guidance.planning_intent(intent, evidence), "prices": prices}
+    audit = GameplayAudit(run, directory, evidence, MODULES, intent["requirements"], {"answers": inputs["answers"]})
+
     def issues(result):
         if isinstance(result, dict) and set(result) == {"question"}:
             question = result["question"]
             return [] if isinstance(question, str) and 0 < len(question.strip()) <= 500 else ["请写明需要补充的问题。"]
         try:
-            checked_assignments(result, job["request"], job["mod_id"])
+            nodes = checked_assignments(result, request, job["mod_id"])
         except (ValueError, KeyError, TypeError) as error:
             return [str(error)]
-        return []
+        scope_errors = guidance.project_scope_issues(evidence, nodes, result["uncovered"], prices)
+        if scope_errors:
+            return scope_errors
+        targets = []
+        assigned = set()
+        for node in nodes:
+            scope = guidance.for_task(evidence, node.module.KEY, node.goals, node.goal_ids)
+            goals = {g["id"] for g in scope["goals"] if g["kind"] == "implement"}
+            assigned.update(goals)
+            targets.append(Target(node.key, node.module.KEY, node.spec, goals, game_id=node.pack.get("entry_id")))
+        uncovered = {g["id"] for g in evidence["goals"] if g["kind"] == "implement"} - assigned
+        return audit.validate(targets, uncovered, result.get("groups", ())) + planned_map_errors(nodes, maps)
 
-    run = Run(directory, provider, job["retries"], Planner)
-    return run.ask("project-plan", {"request": job["request"], "assets": list(job["assets"]),
-                   "modules": {key: contract(m) for key, m in MODULES.items()}}, issues)
+    active = [g for g in evidence["goals"] if g["decision"] in ("accept", "skill_only")]
+    chosen = {g["module"]: MODULES[g["module"]] for g in active}
+    maps = planning_maps(job) if "map" in chosen else {}
+    skills = dict.fromkeys(n for m in chosen.values() for n in m.CORE_SKILLS)
+    skills.update((s["id"], None) for s in guidance.skill_matches(active))
+    proposal = run.ask("project-plan", {**inputs, "intent": routed, "gameplay_conditions": audit.expectations(),
+                       **({"map_tiles": maps} if maps else {}),
+                       "modules": {k: contract(m) for k, m in chosen.items()}}, issues, skills, evidence=evidence)
+    if "question" in proposal:
+        audit.awaiting_plan()
+    evidence["gameplay_conditions"] = audit.summary()
+    write_json(directory / "wiki.json", evidence)
+    return proposal
+
+
+def map_references(node, nodes):
+    spec = node.spec
+    for parent in nodes:
+        if parent.key not in node.depends or parent.module.KEY != "map":
+            continue
+        location = parent.pack["entry_id"]
+        stands, tiles = [], []
+        if node.module.KEY == "npc":
+            if spec.get("home_location") == location:
+                stands.append((spec["home_x"], spec["home_y"]))
+            stands.extend((s["x"], s["y"]) for r in spec.get("routes", ()) for s in r["stops"] if s["location"] == location)
+        elif node.module.KEY in ("event", "festival") and spec["location"] == location:
+            stands = [(spec["x"], spec["y"]), *((m["x"], m["y"]) for m in spec.get("cast", ()))]
+            if "guest" in spec:
+                stands.append((spec["guest_x"], spec["guest_y"]))
+        elif node.module.KEY == "quest":
+            if spec.get("meeting_location") == location:
+                stands.extend((spec["meeting_x"], spec["meeting_y"] + dy) for dy in (0, 1))
+            if spec.get("kind") == "lost" and spec["destination"] == location:
+                stands.append((spec["find_x"], spec["find_y"]))
+        elif node.module.KEY == "interaction" and spec["location"] == location:
+            tiles = [(spec["x"], spec["y"])]
+        if stands or tiles:
+            yield parent, stands, tiles
+
+
+def planned_map_errors(nodes, maps):
+    errors = []
+    if not maps:
+        return errors
+    map_errors = {}
+    for node in nodes:
+        if node.module.KEY == "map" and node.bindings["map"] in maps:
+            grid = maps[node.bindings["map"]]
+            map_errors[node.key] = map_point_errors(node.spec, grid)
+            errors.extend(f"{node.key}：{msg}" for msg in map_errors[node.key])
+    for node in nodes:
+        for parent, stands, tiles in map_references(node, nodes):
+            grid = maps.get(parent.bindings["map"])
+            if grid is not None:
+                messages = map_point_errors(parent.spec, grid, stands=stands, interactions=tiles)
+                errors.extend(f"{node.key} 使用地图 {parent.key}：{msg}" for msg in messages if msg not in map_errors[parent.key])
+    return errors
+
+
+def location_errors(job, node, nodes):
+    for parent, stands, tiles in map_references(node, nodes):
+        digest = job["assets"][parent.bindings["map"]]
+        data = (Path(job["root"]) / "assets" / digest).read_bytes()
+        if sha256(data) != digest:
+            raise ValueError(f"{parent.key} 地图素材哈希不符。")
+        errors = map_asset_errors(parent.spec, {"assets/map.tmx": data}, stands=stands, interactions=tiles)
+        if errors:
+            return [f"{node.key} 使用地图 {parent.key} 时出错。", *errors]
+    return []
 
 
 def build_fragment(job, directory, provider):
     nodes = checked_assignments(job["plan"], job["request"], job["mod_id"])
     node = next(n for n in nodes if n.key == job["task"])
     module, spec, pack = node.module, node.spec, node.pack
+    skills = list(module.CORE_SKILLS)
+    if module is item and spec["shop_id"]:
+        skills.append("stardew-shops")
+    if "guidance" in job:
+        evidence = job["guidance"]
+        skills.extend(s["id"] for s in guidance.skill_matches(evidence["goals"]))
+        write_json(directory / "wiki.json", evidence)
+    else:
+        # 手工或旧分工已经确定模块和方案。保留候选供审查，补丁生成只读取既定方案和 Skill。
+        matches = [{"id": name, "reason": "由已确定的模块方案指定。"} for name in skills]
+        goals = [{"quote": q, "meaning": q, "module": module.KEY, "kind": "implement", "skills": matches, "query": ""}
+                 for q in node.goals]
+        evidence = review_guidance(directory, "\n".join(node.goals), goals, mode=job.get("guidance_mode", "saved_plan"))
     assets = {}
     for slot, path in node.asset_paths().items():
         alias = node.bindings[slot]
@@ -79,19 +229,19 @@ def build_fragment(job, directory, provider):
             return {"status": "waiting_input", "message": f"{alias} ({slot}): {error}"}
         assets[path] = data
     if hasattr(module, "compile"):
-        errors = module.validate_assets(spec, assets)
+        inputs = {module.ASSETS[slot].filename: assets[path] for slot, path in node.asset_paths().items()}
+        errors = module.validate_assets(spec, inputs) or location_errors(job, node, nodes)
         if errors:
             return {"status": "waiting_input", "message": " ".join(errors)}
         candidate = module.compile(spec, pack)
     else:
         context = {"identity": pack, module.PLAN_KEY: spec, **module.PLAN_CONTEXT}
-        skills = ["content-patcher", *module.CORE_SKILLS]
-        if module is item and spec["shop_id"]:
-            skills.append("stardew-shops")
         if module is recipe and spec["output_id"] not in recipe.OBJECTS:
             context["project_output"] = spec["output_id"]
         run = Run(directory, provider, job["retries"], module)
-        candidate = run.ask("author", context, lambda result: check_candidate(module, result, spec, pack), skills)
+        candidate = run.ask("author", context, lambda result: check_candidate(module, result, spec, pack),
+                            dict.fromkeys(["content-patcher", *skills]),
+                            evidence=evidence)
     issues = check_candidate(module, candidate, spec, pack)
     if issues:
         raise RunError(" ".join(issues))

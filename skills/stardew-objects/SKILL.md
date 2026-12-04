@@ -18,12 +18,14 @@ description: 为星露谷物语 1.6 新增普通物品，指定文本、售价�
 | `DisplayName` | `item.name` |
 | `Description` | `item.description` |
 | `Type` | `Basic` |
-| `Category` | 整数 `0` |
+| `Category` | 填写 `category` 时使用 `categories` 对应的整数。省略时写 `0`。 |
 | `Price` | `item.sell_price` |
 | `Edibility` | `item.edibility`。`-300` 表示不可食用。 |
 | `Texture` | 对应的 `texture` |
 | `SpriteIndex` | 整数 `0`。素材是一张独立的 16×16 PNG。 |
 
 其他数据引用物品时，使用带类型前缀的 ID。普通物品使用 `(O)` 前缀。
+
+方案含 `giftable` 时写入布尔字段 `CanBeGivenAsGift`。含 `trashable` 时写入 `CanBeTrashed`。省略相应选项时沿用游戏默认值，并省略对应的导出字段。
 
 [物品字段](https://stardewvalleywiki.com/Modding:Objects) · [物品 ID 与自定义示例](https://stardewvalleywiki.com/Modding:Items)

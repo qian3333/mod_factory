@@ -10,9 +10,10 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from .content import FORMAT, expected_manifest, valid_mod_id
+from .guidance import for_task
 from .modules import item
-from .project_plan import checked_assignments
-from .runner import RunError, json_text, read_json, sha256, write_json
+from .project_plan import checked_assignments, contract
+from .runner import RunError, checked_zip_digest, json_text, read_json, sha256, write_json
 
 
 @contextmanager
@@ -66,7 +67,7 @@ def run_worker(job, seconds):
         return {"status": "interrupted", "kind": "exit", "message": "工作进程未提交执行结果。"}
 
 
-def attempt(root, state, key, record, provider, seconds, node=None):
+def attempt(root, state, key, record, provider, seconds, node=None, guidance=None):
     history = record.setdefault("attempts", [])
     directory = root / "attempts" / key / str(len(history) + 1)
     for field in ("kind", "digest", "retry_at"):
@@ -81,11 +82,29 @@ def attempt(root, state, key, record, provider, seconds, node=None):
     job = {k: state[k] for k in ("request", "assets", "mod_id", "retries")}
     job.update(root=str(root), directory=str(directory), provider=provider)
     if node is not None:
-        job.update(task=node.key, plan=state["plan"])
+        source = state.get("wiki", {})
+        job.update(task=node.key, plan=state["plan"], guidance_mode=source.get("replay_mode", source.get("mode", "saved_plan")))
+        if guidance is not None:
+            job["guidance"] = for_task(guidance, node.module.KEY, node.goals, node.goal_ids, node.key)
+    else:
+        job["answers"] = state.get("answers", [])
     result = run_worker(job, seconds)
+    if node is None:
+        conditions_path = directory / "conditions.json"
+        state.pop("gameplay_conditions", None)
+        if conditions_path.is_file():
+            conditions = read_json(conditions_path)
+            state["gameplay_conditions"] = {"record": conditions_path.relative_to(root).as_posix(),
+                                            "status": conditions["status"], "unverified": conditions["unverified"]}
+            history[-1]["gameplay_conditions"] = state["gameplay_conditions"]
     if result["status"] == "succeeded":
         if node is None:
             write_json(directory / "proposal.json", result["plan"])
+            guidance = read_json(directory / "wiki.json")
+            write_json(root / "wiki.json", guidance)
+            state["wiki"] = {"record": "wiki.json", "mode": "model", "lookup_status": guidance["lookup_status"],
+                            "sha256": sha256((directory / "wiki.json").read_bytes()),
+                            "attempt_record": (directory / "wiki.json").relative_to(root).as_posix()}
         else:
             history[-1]["digest"] = result["digest"]
             try:
@@ -158,10 +177,7 @@ def publish(root, state, nodes):
             archive.writestr(ZipInfo(main + "content.json"), json_text({"Format": FORMAT, "Changes": changes}), ZIP_DEFLATED)
             for name, source in sorted(files.items()):
                 archive.writestr(ZipInfo(name), source.read_bytes(), ZIP_DEFLATED)
-        with ZipFile(temporary) as archive:
-            if archive.testzip():
-                raise ValueError("组合 ZIP 的完整性检查失败。")
-        digest = sha256(temporary.read_bytes())
+        digest = checked_zip_digest(temporary)
         path = release / f"{state['mod_id']}-r{state['revision']}-{digest[:12]}.zip"
         if not path.exists() or sha256(path.read_bytes()) != digest:
             temporary.replace(path)
@@ -173,6 +189,9 @@ def publish(root, state, nodes):
 
 def summary(state):
     return {**{k: state[k] for k in ("status", "mod_id", "revision", "planner", "tasks", "release")},
+            **({"wiki": state["wiki"]} if "wiki" in state else {}),
+            **({"gameplay_conditions": state["gameplay_conditions"]} if "gameplay_conditions" in state else {}),
+            **({"groups": state["plan"]["groups"]} if (state.get("plan") or {}).get("groups") else {}),
             "service_error": state.get("service_error"), "publish_error": state.get("publish_error"),
             "uncovered": (state.get("plan") or {}).get("uncovered", [])}
 
@@ -221,6 +240,9 @@ def execute(root, state, args, provider_factory):
                 state["status"] = "failed"
                 write_json(path, state)
                 return
+            write_json(root / "wiki.json", {"request": state["request"], "mode": "supplied_plan", "goals": []})
+            state["wiki"] = {"record": "wiki.json", "mode": "supplied_plan"}
+            state["gameplay_conditions"] = {"status": "not_evaluated", "reason": "直接采用了传入的方案。"}
         elif planner["status"] == "succeeded" and planner.get("attempts"):
             proposal = read_json(root / planner["attempts"][-1]["directory"] / "proposal.json")
         elif state.get("service_error") or (planner["status"] in ("failed", "interrupted", "waiting_input")
@@ -258,7 +280,8 @@ def execute(root, state, args, provider_factory):
             return
         state["plan"] = proposal
         state["tasks"] = {n.key: {"status": "pending", "attempts": [], "module": n.module.KEY,
-                                  "goals": n.goals, "depends_on": list(n.depends), "assets": n.bindings,
+                                  "goals": n.goals, **({"goal_ids": list(n.goal_ids)} if n.goal_ids else {}),
+                                  "depends_on": list(n.depends), "assets": n.bindings,
                                   "writes": [list(claim) for claim in n.claims()]} for n in nodes}
         planner.update(status="succeeded", message="")
         write_json(path, state)
@@ -267,6 +290,18 @@ def execute(root, state, args, provider_factory):
     else:
         nodes = checked_assignments(state["plan"], state["request"], state["mod_id"])
 
+    guidance = None
+    wiki_record = state.get("wiki", {})
+    if wiki_record.get("mode") == "model":
+        for filename in (wiki_record["attempt_record"], wiki_record["record"]):
+            try:
+                data = (root / filename).read_bytes()
+            except OSError:
+                continue
+            if sha256(data) == wiki_record["sha256"]:
+                guidance = json.loads(data)
+                break
+        wiki_record["replay_mode"] = "model" if guidance is not None else "review_unavailable"
     state["status"] = "running"
     for node in nodes:
         record = state["tasks"][node.key]
@@ -292,9 +327,16 @@ def execute(root, state, args, provider_factory):
                 state["release"] = None
         if record["status"] in ("failed", "interrupted", "waiting_input") and node.key not in retry:
             continue
-        missing = {v for v in node.bindings.values() if v not in state["assets"]}
+        missing = {slot: alias for slot, alias in node.bindings.items() if alias not in state["assets"]}
         if missing:
-            record.update(status="waiting_input", message="请补交素材 " + ", ".join(sorted(missing)))
+            assets = contract(node.module)["assets"]
+            details = []
+            for slot, alias in missing.items():
+                spec = assets[slot]
+                size = f"{spec['width']}×{spec['height']} " if spec["width"] and spec["height"] else ""
+                extension = Path(spec["file"]).suffix[1:].upper()
+                details.append(f"{alias}（{slot}，{size}{extension}）")
+            record.update(status="waiting_input", message="请补交素材 " + "、".join(details))
             continue
         compiled = hasattr(node.module, "compile")
         if not compiled and state.get("service_error"):
@@ -308,7 +350,7 @@ def execute(root, state, args, provider_factory):
                 state["service_error"] = {"kind": "configuration", "message": str(error)}
                 record.update(status="blocked", message=str(error))
                 continue
-        attempt(root, state, "task-" + node.key, record, config, args.task_timeout, node)
+        attempt(root, state, "task-" + node.key, record, config, args.task_timeout, node, guidance)
     complete = all(r["status"] == "succeeded" for r in state["tasks"].values()) and not state["plan"]["uncovered"]
     if complete and nodes:
         current = state["release"]
@@ -374,6 +416,7 @@ def project_command(args, provider_factory, request_reader):
             state.setdefault("answers", []).append({"question": state["planner"]["message"], "answer": answer})
             state["request"] += "\n" + answer
             state["planner"].update(status="pending", message="")
+            state.pop("gameplay_conditions", None)
             state.update(revision=state["revision"] + 1, status="pending")
             write_json(path, state)
         else:

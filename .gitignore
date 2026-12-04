@@ -1,6 +1,7 @@
 __pycache__/
 .venv/
 runs/
+/.wiki-cache/
 .env
 .env.*
 /config.json

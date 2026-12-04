@@ -29,6 +29,14 @@ def same_value(actual, expected):
     return actual == expected
 
 
+def plan_identity(module, spec, pack):
+    dependencies = list(pack.get("dependencies", []))
+    for field, value, name, version in getattr(module, "conditional_dependencies", ()):
+        if spec.get(field) == value:
+            dependencies.append({"UniqueID": name, "MinimumVersion": version, "IsRequired": True})
+    return {**pack, "dependencies": dependencies} if dependencies else pack
+
+
 def valid_text(value, limit):
     return (
         isinstance(value, str)

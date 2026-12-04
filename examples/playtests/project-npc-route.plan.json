@@ -1,0 +1,30 @@
+{
+  "tasks": [
+    {
+      "id": "alan",
+      "module": "npc",
+      "goals": [
+        "新增女制图师「阿澜」，用提供的行走图和立绘。家在公交站 22,5，生日是夏季 17 日。初见说「等雾散了，我带你认潮线。」平日说「今天的潮线往东移了。」最爱紫水晶，收到时说「它的颜色和退潮前的海一样。」憎恶石头，收到时说「这块石头会压坏我的图纸。」",
+        "常规日程从 6:10 在家面朝下开始。9:00 出发去海滩 13,39，到了面朝下。15:00 出发回公交站 22,5，到了面朝左。普通雨天从 6:10 起全天留在公交站 22,5，面朝下。"
+      ],
+      "spec": {
+        "name": "阿澜", "description": "在公交站记录潮线的制图师。",
+        "birth_season": "Summer", "birth_day": 17, "home_x": 22, "home_y": 5, "gender": "Female",
+        "greeting": "等雾散了，我带你认潮线。", "daily_line": "今天的潮线往东移了。",
+        "gifts": [
+          {"item_id": "66", "taste": "love", "response": "它的颜色和退潮前的海一样。"},
+          {"item_id": "390", "taste": "hate", "response": "这块石头会压坏我的图纸。"}
+        ],
+        "daily_route": [
+          {"time": 610, "stop": "BusStop 22 5", "facing": 2},
+          {"time": 900, "stop": "Beach 13 39", "facing": 2},
+          {"time": 1500, "stop": "BusStop 22 5", "facing": 3}
+        ],
+        "rain_route": [{"time": 610, "stop": "BusStop 22 5", "facing": 2}]
+      },
+      "assets": {"sprite": "sprite", "portrait": "portrait"},
+      "depends_on": []
+    }
+  ],
+  "uncovered": []
+}

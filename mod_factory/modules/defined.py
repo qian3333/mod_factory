@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import re
 from pathlib import PurePosixPath
 from struct import unpack_from
 from xml.etree import ElementTree
@@ -13,6 +14,9 @@ class Asset:
     filename: str
     width: int = 0
     height: int = 0
+
+    def path(self, pack):
+        return self.filename.replace("assets/", pack.get("asset_dir", "assets") + "/", 1)
 
     def validate(self, data):
         suffix = PurePosixPath(self.filename).suffix
@@ -60,6 +64,7 @@ class DefinedModule:
     dependencies: dict = field(default_factory=dict)
     sibling: object = lambda plan, pack: {}
     guide_skill: str = ""
+    conditional_dependencies: tuple = ()
 
     ICON = None
     PROMPTS = {"plan": "defined-plan"}
@@ -86,6 +91,7 @@ class DefinedModule:
         return {"profile": {
             "key": self.KEY, "title": self.title, "scope": self.scope, "fields": self.fields,
             "required_assets": {key: spec.filename for key, spec in self.ASSETS.items()},
+            "conditional_dependencies": self.conditional_dependencies,
             "example": self.example,
         }}
 
@@ -105,29 +111,25 @@ class DefinedModule:
         return fields
 
     def asset_specs(self, plan, pack):
-        return {name: {"icon": spec.filename} for name, spec in self.ASSETS.items()}
+        return {name: {"icon": spec.path(pack)} for name, spec in self.ASSETS.items()}
 
     def check_plan_fields(self, plan):
-        if plan.keys() != set(self.PLAN_FIELDS):
-            return [f"{self.KEY} 须包含这些字段 {'、'.join(self.PLAN_FIELDS)}。"]
+        optional = {name for name, spec in self.fields.items() if spec.get("optional")}
+        missing = set(self.PLAN_FIELDS) - optional - plan.keys()
+        unknown = plan.keys() - self.PLAN_FIELDS
+        if missing or unknown:
+            return ([f"{self.KEY} 缺少必填字段 {name}。" for name in sorted(missing)] +
+                    [f"{self.KEY} 包含未知字段 {name}。" for name in sorted(unknown)])
         errors = [f"{name} 须使用纯文本。" for name in ("name", "description")
                   if isinstance(plan[name], str) and any(ch in plan[name] for ch in '/"%#$^\\')]
         for name, spec in self.fields.items():
-            value = plan[name]
-            if value is None and spec.get("nullable"):
-                continue
-            if "choices" in spec:
-                valid = isinstance(value, str) and value in spec["choices"]
-            elif "min" in spec:
-                valid = type(value) is int and spec["min"] <= value <= spec["max"]
-            else:
-                valid = valid_text(value, spec["length"]) and not any(symbol in value for symbol in '/"%#$^\\')
-            if not valid:
-                errors.append(f"{self.KEY}.{name} 不符合 profile.fields 的约束。")
+            if name in plan:
+                errors.extend(plan_field_errors(plan[name], spec, f"{self.KEY}.{name}"))
         return errors or self.validate(plan)
 
     def check_revision(self, plan, previous, allowed, entry):
-        return frozen_fields(plan, previous, allowed, self.KEY)
+        defaults = {name: None for name, spec in self.fields.items() if spec.get("optional")}
+        return frozen_fields({**defaults, **plan}, {**defaults, **previous}, allowed, self.KEY)
 
     def compile(self, plan, pack):
         return {"manifest": expected_manifest(plan, pack), "content": {"Format": FORMAT, "Changes": self.patches(plan, pack)}}
@@ -137,19 +139,26 @@ class DefinedModule:
             return [f"{self.KEY} 补丁须与方案和模块规则一致。"]
         return []
 
+    def export_indices(self, plan):
+        return self.exports
+
     def export_targets(self, plan, pack):
         changes = self.patches(plan, pack)
-        return {flag: (changes[index]["Target"], flag + ".json") for flag, index in self.exports.items()}
+        return {flag: (changes[index]["Target"], flag + ".json") for flag, index in self.export_indices(plan).items()}
 
     def check_exports(self, exports, plan, pack, assets):
         changes = self.patches(plan, pack)
         errors = []
-        for flag, index in self.exports.items():
+        for flag, index in self.export_indices(plan).items():
             patch = changes[index]
             actual = strict_json(exports[flag].decode("utf-8-sig"))
             for key in patch.get("TargetField", ()):
                 actual = actual.get(key) if isinstance(actual, dict) else None
             expected = patch.get("Entries", patch.get("Fields", {}))
+            for operation in patch.get("TextOperations", ()):
+                row = operation["Target"][1]
+                if not isinstance(actual, dict) or operation["Value"] not in str(actual.get(row, "")):
+                    errors.append(f"{patch['Target']}[{row}] 缺少追加的对话。")
             if isinstance(actual, list):
                 moves = patch.get("MoveEntries", ())
                 if moves and (not actual or not isinstance(actual[0], dict) or actual[0].get("Id") != moves[0]["ID"]):
@@ -170,6 +179,39 @@ class DefinedModule:
         return errors
 
 
+def plan_field_errors(value, spec, path):
+    if value is None and spec.get("nullable"):
+        return []
+    if "rows" in spec or "variants" in spec:
+        if not isinstance(value, list) or not spec.get("min_rows", 0) <= len(value) <= spec["max_rows"]:
+            return [f"{path} 须为 {spec.get('min_rows', 0)} 至 {spec['max_rows']} 项的数组。"]
+        errors = []
+        for i, row in enumerate(value):
+            fields = spec.get("rows", {})
+            if "variants" in spec:
+                kind = row.get("kind") if isinstance(row, dict) else None
+                if not isinstance(kind, str) or kind not in spec["variants"]:
+                    errors.append(f"{path}[{i}].kind 须使用已声明的步骤类型。")
+                    continue
+                fields = {"kind": enum((kind,)), **spec["variants"][kind]}
+            required = {k for k, rule in fields.items() if not rule.get("optional")}
+            if not isinstance(row, dict) or not required <= row.keys() <= fields.keys():
+                errors.append(f"{path}[{i}] 须含字段 {'、'.join(fields)}。")
+                continue
+            for field in row:
+                errors.extend(plan_field_errors(row[field], fields[field], f"{path}[{i}].{field}"))
+        return errors
+    if spec.get("identifier"):
+        valid = isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", value)
+    elif "choices" in spec:
+        valid = isinstance(value, str) and value in spec["choices"]
+    elif "min" in spec:
+        valid = type(value) is int and spec["min"] <= value <= spec["max"]
+    else:
+        valid = valid_text(value, spec["length"]) and not any(symbol in value for symbol in '/"%#$^\\')
+    return [] if valid else [f"{path} 不符合 profile.fields 的约束。"]
+
+
 def enum(choices):
     return {"choices": choices}
 
@@ -180,6 +222,10 @@ def integer(minimum, maximum):
 
 def sentence(limit):
     return {"length": limit}
+
+
+def optional(spec, description=""):
+    return {**spec, "optional": True, **({"description": description} if description else {})}
 
 
 def entry(target, key, value, *field_path):
