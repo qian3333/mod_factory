@@ -1,0 +1,35 @@
+{
+  "tasks": [
+    {
+      "id": "cavern", "module": "dungeon",
+      "goals": ["新建一间矿洞试炼，在入口以东生成一只骷髅。首次在矿洞里击败骷髅奖励100金。"],
+      "spec": {
+        "name": "矿洞试炼", "description": "一处栖息着骷髅和蝙蝠的矿洞。",
+        "gate": "Town", "gate_x": 29, "gate_y": 67, "return_x": 29, "return_y": 68,
+        "arrive_x": 3, "arrive_y": 5, "exit_x": 3, "exit_y": 6,
+        "spawn_x": 8, "spawn_y": 3, "monster": "Skeleton",
+        "health": 45, "damage": 7, "experience": 5, "loot_id": "390", "reward": 100
+      },
+      "assets": {"map": "cave_map", "tiles": "cave_tiles"}, "depends_on": []
+    },
+    {
+      "id": "bat", "module": "enemy", "goals": ["矿洞另一处生成一只蝙蝠，击败蝙蝠不触发这份奖励。"],
+      "spec": {
+        "name": "矿洞蝙蝠", "description": "在洞内飞行的蝙蝠。", "location": {"from": "cavern"},
+        "spawn_x": 5, "spawn_y": 4, "monster": "Bat", "health": 25, "damage": 3,
+        "experience": 3, "loot_id": "390"
+      },
+      "assets": {}, "depends_on": []
+    },
+    {
+      "id": "hunt", "module": "quest", "goals": ["春季第3日提供讨伐一只骷髅的任务，交任务另得25金。"],
+      "spec": {
+        "name": "骷髅委托", "description": "讨伐一只骷髅。", "objective": "击败一只骷髅。",
+        "kind": "slay", "monster": "Skeleton", "count": 1, "reward": 25,
+        "season": "Spring", "day": 3
+      },
+      "assets": {}, "depends_on": []
+    }
+  ],
+  "uncovered": []
+}

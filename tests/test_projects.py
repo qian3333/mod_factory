@@ -132,7 +132,8 @@ class ProjectTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "project"
-        self.enterContext(patch.dict(os.environ, {"MOD_FACTORY_WIKI_DIR": str(self.root.parent / "empty-wiki")}))
+        self.enterContext(patch.dict(os.environ, {"MOD_FACTORY_WORKSPACE": str(self.root.parent),
+                                                  "MOD_FACTORY_WIKI_DIR": str(self.root.parent / "empty-wiki")}))
         self.request, self.plan = wood_plan()
         self.icon = FIXTURE.parent / read_json(FIXTURE)["input"]["files"][0]
         self.script = None
@@ -178,6 +179,32 @@ class ProjectTests(unittest.TestCase):
             options += ["--plan", source]
         return self.invoke("new", *self.api, "--request", self.request, "--mod-id", MOD, "--retries", 0,
                            *options, *args, expected=expected)
+
+    def test_cavern_merges_two_spawn_points_and_rewards_only_skeletons(self):
+        examples = FIXTURE.parent
+        self.plan = read_json(examples / "project-cavern.plan.json")
+        self.request = (examples / "requests/cavern.txt").read_text(encoding="utf-8").strip()
+        state = self.new("--asset", f"cave_map={examples / 'assets/tide-room.tmx'}",
+                         "--asset", f"cave_tiles={examples / 'assets/tiles.png'}", from_file=True, with_icon=False)
+        self.assertEqual(state["status"], "built")
+        with ZipFile(self.root / state["release"]["zip"]) as archive:
+            self.assertEqual(archive.namelist().count(f"[FTM] {MOD}/manifest.json"), 1)
+            ftm = json.loads(archive.read(f"[FTM] {MOD}/content.json"))
+            areas = ftm["Monster_Spawn_Settings"]["Areas"]
+            self.assertEqual([a["MonsterTypes"][0]["MonsterName"] for a in areas], ["skeleton", "bat"])
+            self.assertEqual(len({a["UniqueAreaID"] for a in areas}), 2)
+            self.assertEqual({a["MapName"] for a in areas}, {f"{MOD}_dungeon_cavern"})
+            changes = json.loads(archive.read(f"[CP] {MOD}/content.json"))["Changes"]
+            triggers = [r for p in changes if p["Target"] == "Data/TriggerActions" for r in p["Entries"].values()
+                        if r["Trigger"] == "Spiderbuttons.BETAS_MonsterKilled"]
+            self.assertEqual(len(triggers), 1)
+            self.assertEqual(triggers[0]["Condition"], f'LOCATION_NAME Target {MOD}_dungeon_cavern, ITEM_ID Target "Skeleton"')
+            self.assertEqual(triggers[0]["Actions"], ["AddMoney 100"])
+            self.assertTrue(triggers[0]["MarkActionApplied"])
+            quest = next(p for p in changes if p["Target"] == "Data/Quests")
+            self.assertEqual(next(iter(quest["Entries"].values())).split("/")[4], "Skeleton 1")
+        # A resumed project must produce the same release from the verified fragments.
+        self.assertEqual(self.invoke("resume")["release"], state["release"])
 
     def test_settings_use_the_accepted_plan_before_assets_and_survive_resume(self):
         self.request = "把徽章上架到威利的鱼店。出货价 65 金。"

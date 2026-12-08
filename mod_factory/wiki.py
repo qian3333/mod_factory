@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from urllib.parse import quote, urlsplit
 
 from .modules import MODULES
+from .paths import knowledge_mode
 from .wiki_source import SITE, cache_root
 
 
@@ -106,6 +107,8 @@ def open_index(path):
 
 
 def status(cache=None):
+    if knowledge_mode() == "skills-only":
+        return {"status": "disabled", "hint": "当前工作区仅使用 Skill，已关闭 Wiki 检索。"}
     path = db_path(cache)
     if not path.is_file():
         return {"status": "not_synced", "hint": "请运行 python -m mod_factory wiki sync。"}
@@ -122,6 +125,8 @@ def words(text):
 def search(request, module=None, limit=5, cache=None):
     if not 1 <= limit <= 12:
         raise ValueError("Wiki 检索数量须在 1 至 12 之间。")
+    if knowledge_mode() == "skills-only":
+        return {**status(cache), "sources": []}
     path = db_path(cache)
     if not path.exists():
         return {**status(cache), "sources": []}

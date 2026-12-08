@@ -1,5 +1,6 @@
 from .defined import Asset, DefinedModule, entry, enum, integer, optional, sentence
 from .farm import FARM_MODULES, machine_patches
+from .monsters import MONSTERS, monster_name
 from .recipe import OBJECTS, UNLOCK_SKILLS
 from .story import WIKI, trigger
 from .scenes import question_command
@@ -36,10 +37,14 @@ def ftm_bundle(plan, pack):
     location = plan.get("location", pack["entry_id"])
     tile = f"{plan['spawn_x']},{plan['spawn_y']}"
     settings = {"HP": plan["health"], "CurrentHP": plan["health"], "Damage": plan["damage"], "EXP": plan["experience"],
-                "ExtraLoot": False, "Loot": [int(plan["loot_id"])], "Color": "119 84 193", "SeesPlayersAtSpawn": True}
+                "ExtraLoot": False, "Loot": [int(plan["loot_id"])], "SeesPlayersAtSpawn": True}
+    if "slime_color" in plan:
+        settings["Color"] = SLIME_COLORS[plan["slime_color"]]
+    elif "monster" not in plan:
+        settings["Color"] = "119 84 193"  # 旧方案使用紫色史莱姆外观。
     if "sight" in plan:
         settings.update(SightRange=plan["sight"], SeesPlayersAtSpawn=False)
-    monster = "ModFactoryEncounters.RushSlime" if plan.get("behavior") == "rush" else "green slime"
+    monster = "ModFactoryEncounters.RushSlime" if plan.get("behavior") == "rush" else monster_name(plan).lower()
     hour = plan.get("spawn_time", 600)
     spawn = {"UniqueAreaID": pack["entry_id"], "MapName": location, "MinimumSpawnsPerDay": 1, "MaximumSpawnsPerDay": 1,
              "IncludeCoordinates": [f"{tile}/{tile}"], "IncludeTerrainTypes": [], "ExcludeTerrainTypes": [],
@@ -56,6 +61,20 @@ def ftm_bundle(plan, pack):
     return {f"{folder}/manifest.json": manifest, f"{folder}/content.json": data}
 
 
+def merge_ftm_bundle(merged, bundle, mod_id):
+    """每个任务先独立验证。合包时合并区域及冲刺运行时依赖。"""
+    if not merged:
+        merged.update(bundle)
+        return
+    folder = f"[FTM] {mod_id}/"
+    content, manifest = folder + "content.json", folder + "manifest.json"
+    merged[content]["Monster_Spawn_Settings"]["Areas"].extend(bundle[content]["Monster_Spawn_Settings"]["Areas"])
+    required = merged[manifest]["Dependencies"]
+    for dependency in bundle[manifest]["Dependencies"]:
+        if dependency not in required:
+            required.append(dependency)
+
+
 def enemy_patches(plan, pack):
     if plan.get("behavior") != "rush":
         return []
@@ -66,6 +85,8 @@ def enemy_patches(plan, pack):
 
 
 def enemy_errors(plan):
+    if plan.get("monster", "Green_Slime") != "Green_Slime" and (plan.get("behavior") == "rush" or "slime_color" in plan):
+        return ["rush 和 slime_color 仅适用于 Green_Slime。其他怪物使用自己的原版行动和外观。"]
     if plan.get("behavior") != "rush" and {"windup_ms", "rush_ms", "cooldown_ms"} & plan.keys():
         return ["蓄力、冲刺和冷却时间需要 rush 行为。"]
     hour = plan.get("spawn_time", 600)
@@ -74,8 +95,10 @@ def enemy_errors(plan):
 
 def dungeon_patches(plan, pack):
     key = pack["entry_id"]
-    condition = f'LOCATION_NAME Target {key}, ITEM_ID Target "Green Slime"'
+    condition = f'LOCATION_NAME Target {key}, ITEM_ID Target "{monster_name(plan)}"'
     reward = trigger(key + "_clear", condition, f"AddMoney {plan['reward']}", trigger_id="Spiderbuttons.BETAS_MonsterKilled")
+    if "monster" in plan:
+        reward["Entries"][key + "_clear"]["MarkActionApplied"] = True
     return [*map_patches(plan, pack), reward, *enemy_patches(plan, pack)]
 
 
@@ -144,7 +167,9 @@ def runtime_bundle(plan, pack):
             f"{folder}/{dll}": RUNTIME_ASSETS["runtime"].filename}
 
 
-MONSTER_FIELDS = {"health": integer(1, 1000), "damage": integer(1, 50), "experience": integer(0, 200), "loot_id": enum(OBJECTS),
+SLIME_COLORS = {"purple": "119 84 193", "green": "80 190 80", "blue": "70 135 230", "red": "210 70 70"}
+MONSTER_FIELDS = {"monster": optional(enum(MONSTERS), "填写用户指定的怪物。旧方案省略时沿用紫色史莱姆。"),
+    "slime_color": optional(enum(SLIME_COLORS)), "health": integer(1, 1000), "damage": integer(1, 50), "experience": integer(0, 200), "loot_id": enum(OBJECTS),
     "spawn_time": optional(integer(600, 2550)), "behavior": optional(enum(("vanilla", "rush")), "rush 需要 ModFactory.Encounters 1.0.0。"),
     "sight": optional(integer(1, 16)), "windup_ms": optional(integer(100, 5000)), "rush_ms": optional(integer(100, 2000)),
     "cooldown_ms": optional(integer(100, 10000))}
@@ -154,12 +179,12 @@ POSITION = enum(("first", "second"))
 
 
 RUNTIME_MODULES = (
-    DefinedModule("enemy", "敌人", "用 FTM 在指定格子及时刻刷史莱姆。可选择原版行为或自定义巡逻、追击、蓄力、冲刺及冷却。",
+    DefinedModule("enemy", "敌人", "在指定格子和时刻生成原版怪物，包括蝙蝠、骷髅和岩石蟹。可设生命、掉落和经验。仅绿史莱姆另支持蓄力冲刺。",
                   {"location": enum({"Backwoods": "边远森林", "Mountain": "山区"}), "spawn_x": COORD, "spawn_y": COORD, **MONSTER_FIELDS},
                   enemy_patches, {"location": "Backwoods", "spawn_x": 13, "spawn_y": 9, **MONSTER_PLAN},
                   "在边远森林 13,9 刷出紫岩史莱姆，45 生命、7 伤害、5 经验，掉落石头。", FTM_SOURCE,
                   dependencies={FTM_ID: FTM_VERSION}, sibling=ftm_bundle, validate=enemy_errors, conditional_dependencies=RUSH_DEPENDENCY),
-    DefinedModule("dungeon", "地牢", "新增一间可往返的战斗地图。可配置史莱姆的刷怪时刻、行为和首次击败奖励。",
+    DefinedModule("dungeon", "地牢", "新增一间可往返的战斗地图。首次在此击败所选怪物可获得奖励。可搭配敌人任务增加其他刷怪点。",
                   {**MAP.fields, "spawn_x": MAP_COORD, "spawn_y": MAP_COORD, **MONSTER_FIELDS, "reward": integer(1, 10000)},
                   dungeon_patches, {**MAP.example, "spawn_x": 3, "spawn_y": 2, **MONSTER_PLAN, "reward": 150},
                   "在云影小院添加一只史莱姆，坐标 3,2，首次击败奖励 150 金。原版与小院位置沿用地图示例。",

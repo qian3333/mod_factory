@@ -15,6 +15,7 @@ from .modules.world import map_asset_errors, map_planning_context, map_point_err
 from .project_plan import checked_assignments, contract
 from .project_story import GROUP_LABELS
 from .provider import ChatProvider, ProviderError
+from .paths import knowledge_mode
 from .runner import GameplayAudit, Run, RunError, blocking_question, interpret, json_text, review_guidance, sha256, write_json
 
 
@@ -134,7 +135,7 @@ def plan_project(job, directory, provider):
 
     active = [g for g in evidence["goals"] if g["decision"] in ("accept", "skill_only")]
     chosen = {g["module"]: MODULES[g["module"]] for g in active}
-    maps = planning_maps(job) if "map" in chosen else {}
+    maps = planning_maps(job) if {"map", "dungeon"} & chosen.keys() else {}
     skills = dict.fromkeys(n for m in chosen.values() for n in m.CORE_SKILLS)
     skills.update((s["id"], None) for s in guidance.skill_matches(active))
     proposal = run.ask("project-plan", {**inputs, "intent": routed, "gameplay_conditions": audit.expectations(),
@@ -152,7 +153,7 @@ def plan_project(job, directory, provider):
 def map_references(node, nodes):
     spec = node.spec
     for parent in nodes:
-        if parent.key not in node.depends or parent.module.KEY != "map":
+        if parent.key not in node.depends or parent.module.KEY not in ("map", "dungeon"):
             continue
         location = parent.pack["entry_id"]
         stands, tiles = [], []
@@ -171,6 +172,8 @@ def map_references(node, nodes):
                 stands.append((spec["find_x"], spec["find_y"]))
         elif node.module.KEY == "interaction" and spec["location"] == location:
             tiles = [(spec["x"], spec["y"])]
+        elif node.module.KEY == "enemy" and spec["location"] == location:
+            stands = [(spec["spawn_x"], spec["spawn_y"])]
         if stands or tiles:
             yield parent, stands, tiles
 
@@ -181,9 +184,10 @@ def planned_map_errors(nodes, maps):
         return errors
     map_errors = {}
     for node in nodes:
-        if node.module.KEY == "map" and node.bindings["map"] in maps:
+        if node.module.KEY in ("map", "dungeon") and node.bindings["map"] in maps:
             grid = maps[node.bindings["map"]]
-            map_errors[node.key] = map_point_errors(node.spec, grid)
+            stands = [(node.spec["spawn_x"], node.spec["spawn_y"])] if node.module.KEY == "dungeon" else []
+            map_errors[node.key] = map_point_errors(node.spec, grid, stands=stands)
             errors.extend(f"{node.key}：{msg}" for msg in map_errors[node.key])
     for node in nodes:
         for parent, stands, tiles in map_references(node, nodes):
@@ -215,6 +219,8 @@ def build_fragment(job, directory, provider):
         skills.append("stardew-shops")
     if "guidance" in job:
         evidence = job["guidance"]
+        if knowledge_mode() == "skills-only" and any(g.get("sources") for g in evidence["goals"]):
+            return {"status": "waiting_input", "message": "此任务的旧方案引用了 Wiki 原文。请在仅使用 Skill 的模式下按原需求新建项目。"}
         skills.extend(s["id"] for s in guidance.skill_matches(evidence["goals"]))
         write_json(directory / "wiki.json", evidence)
     else:

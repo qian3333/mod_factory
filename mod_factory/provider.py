@@ -1,8 +1,12 @@
 import json
+import os
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class ProviderError(Exception):
@@ -38,21 +42,49 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def endpoint_url(base_url):
+    base_url = base_url.strip().rstrip("/")
+    url = urlsplit(base_url)
+    if not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("模型地址须包含主机。请移除地址中的凭据、查询参数和片段。")
+    if url.scheme != "https" and (url.scheme != "http" or url.hostname not in LOOPBACK_HOSTS):
+        raise ValueError("远程模型服务使用 HTTPS。本机模型服务可使用 HTTP。")
+    return base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+
+
+def saved_keys(config):
+    keys = dict(config.get("api_keys", {}))
+    if config.get("apikey") and config.get("url"):
+        try:
+            endpoint = endpoint_url(config["url"])
+        except ValueError:
+            return keys
+        keys[endpoint] = config["apikey"].strip()
+    return keys
+
+
+def endpoint_key(url, config):
+    endpoint = endpoint_url(url)
+    override = os.environ.get("MOD_FACTORY_API_KEY")
+    bound = os.getenv("MOD_FACTORY_BASE_URL") or config.get("url") or url
+    if override is not None and endpoint_url(bound) == endpoint:
+        return override.strip() or None
+    return saved_keys(config).get(endpoint) or None
+
+
+def probe_model(provider):
+    if model_json(provider.complete('只返回 JSON 对象 {"ok":true}。', {})) != {"ok": True}:
+        raise ProviderError("模型已响应，但返回结果不符合探测格式。")
+
+
 class ChatProvider:
     def __init__(self, base_url, model, api_key, timeout):
-        base_url = base_url.strip().rstrip("/")
-        url = urlsplit(base_url)
-        if not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise ValueError("API Base URL 必须包含主机，且不能包含凭据、查询参数或片段。")
-        if url.scheme != "https" and (
-            url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
-        ):
-            raise ValueError("远程模型服务使用 HTTPS。本机模型服务可使用 HTTP。")
-        self.url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+        self.url = endpoint_url(base_url)
         self.model = model.strip()
         self.api_key = api_key
         self.timeout = timeout
-        self.opener = build_opener(NoRedirect())
+        proxy = ProxyHandler({}) if urlsplit(self.url).hostname in LOOPBACK_HOSTS else ProxyHandler()
+        self.opener = build_opener(NoRedirect(), proxy)
 
     def complete(self, system, context):
         body = {

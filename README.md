@@ -1,4 +1,6 @@
-# 星露谷模组 Harness
+# 星露工坊 · Stardew Mod Factory
+
+这是一个本地运行的非官方模组工作台。原创代码、提示词和随附示例素材使用 Apache-2.0。Wiki 正文与外部框架各自采用上游许可。[许可证](LICENSE) · [素材及第三方来源](THIRD_PARTY_NOTICES.md)
 
 首次试玩可以从六个用例开始。每例附有需求、所需素材和游戏内验收步骤。 [由简到繁的六个试玩用例](examples/playtests/README.md)
 
@@ -6,13 +8,48 @@
 
 用户输入需求后，模型先阅读世界概述、候选 Skill 正文和模块能力，逐项解释原文并选择 Skill。程序随后按每个实现目标检索 Wiki，把候选摘录和排名交给模型复核。规划和补丁生成只读取已采纳的引文。缺少可靠引文时，明确的玩法仍可按 Skill 和模块约束生成。影响玩法的歧义会进入澄清流程。数据型模块按方案编译，物品、皮肤和原制作配方使用模型编写补丁。程序检查方案、素材与补丁，再输出 ZIP。 [世界概述](context/stardew-valley.md) · [知识库与复核记录](docs/WIKI_KNOWLEDGE.md)
 
+## 打开本地工作台
+
+使用 Python 3.11 或更高版本。从下载的源码目录安装一次。安装后可从任意目录启动。
+
+```powershell
+uv tool install .
+mod-factory workbench --open
+```
+
+要直接试用当前源码，在仓库根目录运行以下命令。
+
+```powershell
+uv --no-cache run --no-project --offline python -B -X utf8 -m mod_factory workbench --open
+```
+
+浏览器会打开 `http://127.0.0.1:8765/`。点击「运行离线示例」可直接生成骷髅与蝙蝠地牢。该示例使用固定方案和随附素材。自定义需求须先打开「模型设置」，填写服务地址、模型名和所需的 API Key。点击「保存并测试连接」会发送一次小型模型请求。
+
+1. 输入玩法想法，或点击一张玩法示例卡。按 Enter 或点击箭头发送。纯问候会得到本地回复。描述还不完整时，工作台留在当前对话，每次追问一个影响玩法的问题。比如“想加一条鱼”还需补充特色或获取方式，“让威利每天以 100 金出售四条腿鱼”就可以开始。
+2. 工作台优先使用你上传的素材。「允许 AI 补图」默认开启。只有分工确定且缺少定尺寸 PNG 时，工作台才调用已配置的文本模型绘制像素图。关闭开关后，项目会等待上传。可匹配到已有文件时，先选择文件的用途。TMX、未定尺寸的图块、音频和运行时文件须由用户提供。
+3. 想用自己的文件时，点「上传素材」。需要示例文件时，再点「使用示例素材」。多个角色可使用 `alan_sprite`、`chao_sprite` 等别名。工作台会在对话中保留已经发送的文件。
+4. 模型判断游戏对象和可见变化都已明确后，服务端会核对两处玩家原话，随后自动建项并启动规划。到「项目记录」查看任务、补交素材或下载通过静态检查的 ZIP。游戏效果仍需试玩。
+
+判断阶段只接收本轮文字和之前的玩法问答。工作台把试图更改系统规则的消息留在草稿中，提示玩家重述玩法。角色台词可以放在引号内。已经发送的对话、待重试的文字和素材保存在项目目录的 `.intake/`。关闭浏览器后，从首页「继续草稿」恢复。[判断模块](mod_factory/intake.py) · [判断提示词](prompts/intake.md)
+
+新项目保存在 `runs/workbench/`。用 `--projects 目录` 指定其他项目目录，或用 `--port 端口` 更换监听端口。CLI 的 `project status`、`project asset` 和 `project resume` 可用于同一个项目。工作台在项目目录的 `workbench.json` 中记录补图选项和素材来源。
+
+安装版在 Windows 使用 `%LOCALAPPDATA%\ModFactory` 工作区。macOS 使用 `~/Library/Application Support/ModFactory/`。Linux 使用 `$XDG_DATA_HOME/ModFactory/`，缺省为 `~/.local/share/ModFactory/`。配置、项目和 Wiki 缓存分别保存在工作区的 `config.json`、`runs/` 和 `.wiki-cache/`。在「项目记录」可打开实际目录。
+
+从已有配置、项目或缓存的源码目录启动时，程序继续使用该目录。安装版也可以打开原工作区。用 `--workspace` 指向包含 `config.json` 或 `runs` 的目录。也可以设置 `MOD_FACTORY_WORKSPACE`。以下命令中的路径需换成你的工作区。
+
+```powershell
+mod-factory --workspace "D:\ModProjects" workbench --open
+mod-factory --workspace "D:\ModProjects" demo
+```
+
 ## 准备
 
 - 使用 Python 3.11 或更新版本。程序只使用标准库。以下命令通过 `uv` 启动 Python。如果终端能调用 `python`，可直接使用它。
 - 准备一个支持 `/chat/completions` 的文本模型。Base URL 使用模型服务提供的 API 路径，例如以 `/v1` 结尾。
 - 本项目生成的内容包声明最低版本为 SMAPI 4.4.0 和 Content Patcher 2.9.0。SMAPI 4.4.0 需要 Windows 版星露谷物语 1.6.14 或更高版本。安装其他版本时，请同时满足该版本及所用框架的游戏版本要求。 [SMAPI 4.4.0 发布说明](https://github.com/Pathoschild/SMAPI/releases/tag/4.4.0) · [Content Patcher 作者安装指南](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/README.md#install)
 
-在项目根目录使用 `config.json`。填写模型服务的地址、API Key 和模型名。文件缺失时，按下面的格式补上。
+需要手动配置时，在工作区的 `config.json` 中填写服务地址、API Key 和模型名。
 
 ```json
 {
@@ -28,11 +65,11 @@
 uv --no-cache run python -X utf8 -m mod_factory probe
 ```
 
-`config.json` 是 Git 忽略的本地文件。`--base-url`、`--model` 和 `MOD_FACTORY_*` 环境变量优先于文件内的值。工作台通过 HTTP 请求头发送 Key。运行记录保存需求、提示词和模型输出。请将含私有内容的运行记录留在本机。
+`config.json` 以明文保存在本机，Git 会忽略此文件。工作台按服务地址保存 Key。命令行和网页使用相同的地址匹配规则。通过环境变量更换服务时，一起设置 `MOD_FACTORY_BASE_URL` 和 `MOD_FACTORY_API_KEY`。模型服务会收到需求和生成上下文。运行记录保存提示词、输入和模型回复。分享成品时，只分发项目的发布 ZIP。
 
 ## 本地 Wiki 知识库
 
-首次使用时，在仓库根目录同步英文 Modding 文档。同步和检索均可在配置模型前执行。
+个人使用时，可主动同步英文 Modding 文档。同步和检索均可在配置模型前执行。只用 Skill 时，运行 `mod-factory --knowledge skills-only workbench --open`。该模式跳过 Wiki 检索，也会阻止带旧 Wiki 引文的任务重新提交给模型。CLI 可使用同一选项或设置 `MOD_FACTORY_KNOWLEDGE=skills-only`。Wiki 正文的非商业条件和随附素材授权见[许可与来源](THIRD_PARTY_NOTICES.md)。
 
 ```powershell
 uv --no-cache run --offline python -X utf8 -m mod_factory wiki sync
@@ -203,10 +240,14 @@ uv --no-cache run python -X utf8 -m mod_factory record-game --run $ModRun --reci
 ## 开发检查
 
 ```powershell
-uv --no-cache run python -X utf8 -m unittest discover -s tests -v
+uv --no-cache run --no-project --offline python -X utf8 -m unittest discover -s tests -v
+uv build --out-dir dist
+uv --no-cache run --no-project --offline python -X utf8 tests/smoke_release.py dist
 ```
 
 测试使用模拟模型响应，覆盖价格约束、多物品 PNG 导入、单物品修改、旧运行兼容、皮肤像素和制作配方。设置 `MOD_FACTORY_TEST_LOOPBACK=1` 可改用本机 HTTP 模拟服务。真实模型和游戏仍需独立验收。
+
+发行测试从 wheel 安装到临时环境。在源码目录外启动网页、读取已提交的草稿并验证离线地牢 ZIP。构建只选取声明的源码、文档与资源。模型凭据、个人项目和 Wiki 缓存留在工作区。
 
 `mod_factory/modules` 注册内容模块。每个模块提供方案字段、提示词和技能、补丁检查规则及游戏验收方式。`mod_factory/runner.py` 负责共用的模型调用、修复、打包和运行记录。旧运行报告默认走 `item`。商店技能参考了社区 Wiki 和公开模组。 [物品文档](https://stardewvalleywiki.com/Modding:Objects) · [商店示例](https://stardewvalleywiki.com/Modding:Shops#Examples) · [Pets Enhanced Mod 内容包](https://github.com/SunkenLace/PetsEnhancedMod/blob/main/Pets%20Enhanced%20Mod/%5BContent%20Patcher%5D%20Pets%20Enhanced%20Assets/content.json)
 

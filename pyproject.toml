@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stardew-mod-factory"
+version = "0.1.0"
+description = "A local workbench for building Stardew Valley mods"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+dependencies = []
+
+[project.scripts]
+mod-factory = "mod_factory.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mod_factory"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"prompts" = "mod_factory/resources/prompts"
+"skills" = "mod_factory/resources/skills"
+"context" = "mod_factory/resources/context"
+"examples/playtests/assets" = "mod_factory/resources/examples/playtests/assets"
+"examples/playtests/requests" = "mod_factory/resources/examples/playtests/requests"
+"examples/playtests/project-cavern.plan.json" = "mod_factory/resources/examples/playtests/project-cavern.plan.json"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["mod_factory", "prompts", "skills", "context", "examples", "docs", "runtime", "tests", "README.md", "TODO.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
+exclude = ["**/__pycache__", "**/bin", "**/obj"]
+
+[tool.uv]
+package = false

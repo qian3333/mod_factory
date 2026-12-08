@@ -2,6 +2,8 @@
 
 输入中文玩法需求或英文字段名，工作台会从本地英文 Wiki 返回原文章节。生成阶段只访问本地索引，模型 API 沿用原有配置。
 
+使用 `mod-factory --knowledge skills-only workbench --open` 时，工作台在打开索引前停止 Wiki 检索，并按 Skill 继续规划。该模式也会阻止同步 Wiki 和将旧任务已采纳的 Wiki 引文传给模型。用户自己输入或导入的材料仍按实际来源核对许可。[许可与来源](../THIRD_PARTY_NOTICES.md)
+
 ## 已下载的范围
 
 默认来源是英文 Wiki 的公开离线镜像，使用 **2025 年 4 月的 v1.2.0**，提交为 `90c114057827d22c9b8229c3951656fb5cceb9d8`。这个版本的 Modding 目录列出 140 份 HTML。按原页名和修订号整理后共有 133 篇正文，另有 6 份重复记录和 1 个空草稿。每个页名保留目录中最高的修订号。这个计数只描述该镜像。游戏百科的普通条目、讨论页和外部框架的 GitHub 文档另有各自来源。 [Wiki 的 Modding 入口](https://stardewvalleywiki.com/Modding:Index) · [镜像版本说明](https://github.com/cristinakity/offline-stardew-valley-wiki/releases/tag/v1.2.0)

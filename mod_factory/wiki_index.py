@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
+from .paths import knowledge_mode
 from .wiki_source import LICENSE, MIRROR, PIN, SITE, cache_root, mirror_files, official_pages
 
 
@@ -168,6 +169,8 @@ def install(records, metadata, cache):
 
 
 def sync(source="mirror", cache=None):
+    if knowledge_mode() == "skills-only":
+        raise ValueError("仅使用 Skill 时无法同步 Wiki。个人使用可选择 personal 模式。")
     cache = cache_root(cache)
     if source == "mirror":
         meta = {"source": MIRROR, "version": PIN, "edition": "2025-04 (v1.2.0)", "language": "en"}

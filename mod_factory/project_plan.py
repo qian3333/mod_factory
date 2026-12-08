@@ -43,6 +43,7 @@ COMPANIONS = {"enemy": "FTM", "dungeon": "FTM", "interface": "Runtime", "balance
 # 产出模块 ->（资源类型、显示名称、游戏 ID 字段）；消费模块 ->（引用字段、产出模块）。
 PROJECT_EXPORTS = {"item": ("object", "普通物品", "item_id"), "fish": ("fish", "鱼种", "entry_id"),
                    "npc": ("character", "角色", "entry_id"), "map": ("location", "地点", "entry_id"),
+                   "dungeon": ("location", "地牢地点", "entry_id"),
                    "event": ("event", "事件", "entry_id"), "festival": ("festival", "日期活动", "entry_id"),
                    "interaction": ("interaction", "调查点", "entry_id"), "quest": ("quest", "任务", "entry_id")}
 OBJECT_SOURCES = ("item", "fish")
@@ -53,7 +54,7 @@ PROJECT_REFERENCES = {
     "machine": {"input_id": OBJECT_SOURCES, "output_id": OBJECT_SOURCES},
     "automation": {"input_id": OBJECT_SOURCES, "output_id": OBJECT_SOURCES},
     "event": {"guest": ("npc",), "location": ("map",)}, "festival": {"guest": ("npc",), "location": ("map",)},
-    "dialogue": {"npc": ("npc",)}, "interaction": {"location": ("map",)}, "enemy": {"location": ("map",)},
+    "dialogue": {"npc": ("npc",)}, "interaction": {"location": ("map",)}, "enemy": {"location": ("map", "dungeon")},
     "music": {"location": ("map",)}, "forage": {"location": ("map",), "item_id": OBJECT_SOURCES},
     "cooking": {"input_1": OBJECT_SOURCES, "input_2": OBJECT_SOURCES, "output_id": ("item",)},
     "npc": {"home_location": ("map",), "routes.stops.location": ("map",), "gifts.item_id": OBJECT_SOURCES},
@@ -81,7 +82,8 @@ def contract(module):
         "fields": module.PLAN_FIELDS, "constraints": module.PLAN_CONTEXT,
         "assets": assets, "write_targets": TARGETS[module.KEY], "companion": COMPANIONS.get(module.KEY),
         "exports": {export[0]: export[1]} if export else {},
-        "references": {field: [PROJECT_EXPORTS[source][0] for source in sources] for field, sources in references.items()},
+        "references": {field: list(dict.fromkeys(PROJECT_EXPORTS[source][0] for source in sources))
+                       for field, sources in references.items()},
         "skills": module.SKILL_CANDIDATES, "dependencies": getattr(module, "dependencies", {}),
         "manual_check": module.MANUAL_CHECK, "mode": "compiled" if defined else "author",
     }
@@ -128,7 +130,13 @@ class Assignment:
         return self.module.sibling(self.spec, self.pack) if hasattr(self.module, "sibling") else {}
 
     def claims(self):
-        for path in (*self.asset_paths().values(), *self.generated(), *self.companions()):
+        companions = self.companions()
+        if self.module.KEY in ("enemy", "dungeon"):
+            # 组包器合并这些任务的 FTM 区域。其他附属包仍独占文件。
+            location = self.spec.get("location", self.pack["entry_id"])
+            yield ("spawn", location, str(self.spec["spawn_x"]), str(self.spec["spawn_y"]), str(self.spec.get("spawn_time", 600)))
+            companions = {}
+        for path in (*self.asset_paths().values(), *self.generated(), *companions):
             yield ("file", path.casefold())
         for patch in self.patches():
             target = patch["Target"]
@@ -290,7 +298,7 @@ def checked_assignments(plan, request, mod_id):
         if errors:
             raise ValueError(f"{key} 方案无效。{' '.join(errors)}")
         pack = plan_identity(module, spec, project_identity(module, key))
-        if module.KEY not in COMPANIONS and any(asset_counts[a.filename] > 1 for a in getattr(module, "ASSETS", {}).values()):
+        if COMPANIONS.get(module.KEY) != "Runtime" and any(asset_counts[a.filename] > 1 for a in getattr(module, "ASSETS", {}).values()):
             pack["asset_dir"] = f"assets/content/{key}"
         if module.KEY == "npc" and npc_count > 1:
             home = (home_location(spec), spec["home_x"], spec["home_y"])

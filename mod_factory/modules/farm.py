@@ -202,7 +202,7 @@ FARM_MODULES = (
                    "produce_id": optional(PRODUCE), "deluxe_id": optional(PRODUCE)}, animal_patches,
                   {"price": 900, "maturity": 3, "interval": 1}, "新增一只 900 金的松林鸡，住鸡舍，3 天长大，此后每天产蛋。",
                   WIKI + "Animal_data", {"animals": 0}, ANIMAL_ASSETS, validate=animal_errors),
-    DefinedModule("pet", "宠物", "为原版猫增加一个可选择或领养的外观品种。需要猫精灵表和图标。",
+    DefinedModule("pet", "宠物", "为原版猫增加一个可选择或领养的外观品种。需要宠物动作图和图标。",
                   {"adoption_price": optional(PRICE), "availability": optional(enum(("start", "adoption", "both")))},
                   pet_patches, {}, "添加一个叫雨云猫的猫品种，可在新存档选择或从玛妮处领养。",
                   WIKI + "Pets", {"pets": 0}, PET_ASSETS),

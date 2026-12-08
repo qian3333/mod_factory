@@ -212,7 +212,8 @@ class HarnessTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        environment = patch.dict(os.environ, {"MOD_FACTORY_API_KEY": "fixture-key-do-not-log", "NO_PROXY": "127.0.0.1",
+        environment = patch.dict(os.environ, {"MOD_FACTORY_WORKSPACE": str(self.root),
+                                              "MOD_FACTORY_API_KEY": "fixture-key-do-not-log", "NO_PROXY": "127.0.0.1",
                                               "MOD_FACTORY_WIKI_DIR": str(self.root / "empty-wiki")})
         environment.start()
         self.addCleanup(environment.stop)

@@ -13,7 +13,7 @@ ASSET_FILES = {"sprite": "alan-walk.png", "portrait": "alan-portrait.png",
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("twins", "couple", "friends", "shoreline"))
+    parser.add_argument("case", choices=("twins", "couple", "friends", "shoreline", "cavern"))
     parser.add_argument("--project", type=Path, help="新项目目录，默认在 runs/ensembles 下")
     parser.add_argument("--model-plan", action="store_true", help="调用已配置的文本模型拆解中文需求")
     args = parser.parse_args()

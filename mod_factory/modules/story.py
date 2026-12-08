@@ -1,4 +1,5 @@
 from .defined import DefinedModule, entry, enum, integer, optional, sentence
+from .monsters import MONSTERS
 from .npc import CALENDAR, NPC_ASSETS, ROUTE_FIELDS, SOCIAL_FIELDS, TOWNS, WEEKDAYS, NpcModule, npc_errors, npc_files, npc_patches
 from .progress import GATES, conditions, cp_conditions
 from .recipe import OBJECTS
@@ -199,7 +200,7 @@ STORY_MODULES = (
                    "npc": optional(enum(VILLAGERS)), "objective": sentence(120), "thanks": optional(sentence(180)),
                    "kind": optional(enum(("delivery", "visit", "slay", "lost"))), "destination": optional(enum(TOWNS)),
                    "find_x": optional(integer(0, 200)), "find_y": optional(integer(0, 200)),
-                   "monster": optional(enum(("Green_Slime", "Bat", "Rock_Crab", "Skeleton", "Dust_Spirit"))),
+                   "monster": optional(enum(MONSTERS)),
                    "next_quest": optional(enum(())), "meeting_location": optional(enum(TOWNS)),
                    "next_quests": optional({"min_rows": 1, "max_rows": 16, "rows": {"quest": enum(())}}),
                    "meeting_x": optional(integer(0, 200)), "meeting_y": optional(integer(0, 199)),

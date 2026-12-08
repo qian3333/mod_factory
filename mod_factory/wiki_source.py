@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+from .paths import workspace_root
 
 
 SITE = "https://stardewvalleywiki.com"
@@ -17,12 +18,11 @@ PIN = "90c114057827d22c9b8229c3951656fb5cceb9d8"
 EN_TREE = "f645f513a26bf159a25a48ec88699579ba028f8f"
 MANIFEST_SHA256 = "34b248e64b00870b896e157eb0e6967ebf61fd21265309fa560834b6b3a70030"
 MIRROR = f"https://github.com/{REPO}/tree/{PIN}/src/stardewvalleywiki.com"
-CACHE = Path(__file__).resolve().parents[1] / ".wiki-cache"
 LICENSE = "https://creativecommons.org/licenses/by-nc-sa/3.0/"
 
 
 def cache_root(cache=None):
-    return Path(cache or os.environ.get("MOD_FACTORY_WIKI_DIR") or CACHE)
+    return Path(cache or os.environ.get("MOD_FACTORY_WIKI_DIR") or workspace_root() / ".wiki-cache")
 
 
 def download(url):

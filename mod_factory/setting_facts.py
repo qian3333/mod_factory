@@ -1,8 +1,9 @@
-"""核对模型在规划前摘录的住所、商店和钓获设定。"""
+"""核对模型在规划前从玩家原话摘录的设定。"""
 import re
 
 from .content import same_value, valid_text
 from .modules.farm import FISH_DEFAULTS
+from .modules.monsters import MONSTERS
 from .modules.npc import home_location
 from .modules.scenes import SCENE_LOCATIONS
 from .schedule_evidence import TILE, clock_values, number
@@ -16,6 +17,8 @@ FIELDS = {
              "weather": "钓获天气", "chance": "地点出现概率（%）", "difficulty": "钓鱼难度",
              "movement": "游动方式", "min_size": "最小长度", "max_size": "最大长度", "min_level": "最低钓鱼等级"},
     "npc": {"home_location": "住所地图", "home_tile": "住所格子"},
+    "enemy": {"monster": "刷怪种类"}, "dungeon": {"monster": "击败奖励的怪物种类"},
+    "quest": {"monster": "讨伐目标种类"},
 }
 PRICE_LABELS = {"shop_price": "玩家买价（金）", "sell_price": "基础出货价（金）"}
 SELLERS = {"SeedShop": ("皮埃尔", "杂货店", "pierre"), "Saloon": ("餐吧", "酒吧", "格斯", "gus"),
@@ -34,6 +37,11 @@ SEASONS = {"Spring": ("春",), "Summer": ("夏",), "Fall": ("秋", "autumn"), "W
 WEATHER = {"sunny": ("晴", "无雨", "不下雨"), "rainy": ("雨", "rain"), "both": ("不限", "任何天气", "全天气", "any weather")}
 MOVEMENTS = {"mixed": ("混合",), "dart": ("窜", "冲刺"), "smooth": ("平滑", "平稳"),
              "sinker": ("下沉",), "floater": ("上浮",)}
+MONSTER_ALIASES = {"Green_Slime": "绿色?史莱姆"}
+MONSTER_NAMES = {
+    key: re.compile(rf"(?<![a-z]){key.replace('_', '[ _]')}s?(?![a-z])|{MONSTER_ALIASES.get(key, label)}", re.I)
+    for key, label in MONSTERS.items()
+}
 EN_NUMBERS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(20)))
 EN_NUMBERS.update(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
 EN_UNITS = {"hundred": 100, "thousand": 1000, "million": 1_000_000}
@@ -95,6 +103,8 @@ def price_conflict(role, value, quote):
 
 
 def supports(field, value, quote):
+    if field == "monster":
+        return isinstance(value, str) and value in MONSTER_NAMES and MONSTER_NAMES[value].search(quote)
     if field == "home_tile":
         return (isinstance(value, list) and len(value) == 2 and all(type(v) is int for v in value)
                 and any(HOME.search(c) and not DENIED.search(c) and
@@ -161,6 +171,8 @@ def check_facts(facts, goals, project):
 def effective_fields(module, spec):
     """每项返回实际值及程序使用的默认规则。只登记本版支持的字段。"""
     values = {f: (spec[f], None) for f in FIELDS.get(module, {}) if f in spec}
+    if module in ("enemy", "dungeon") and "monster" not in spec:
+        values["monster"] = ("Green_Slime", "旧刷怪方案默认使用绿史莱姆。")
     if module == "npc":
         values["home_location"] = (home_location(spec), None if "home_location" in spec else "NPC 编译器省略住所地图时使用 BusStop。")
         values["home_tile"] = ([spec["home_x"], spec["home_y"]], None)
@@ -177,6 +189,8 @@ def effective_fields(module, spec):
 def possible_fields(module, quote):
     """报告明显提到但缺少语义绑定的字段。这里只提示待确认。"""
     for clause in CLAUSE.split(quote):
+        if module in ("enemy", "dungeon", "quest") and any(name.search(clause) for name in MONSTER_NAMES.values()):
+            yield "monster", clause
         if module in ("shop", "item") and TRADE.search(clause) and any(mentions(v, SELLERS, clause) for v in SELLERS):
             yield ("shop" if module == "shop" else "shop_id"), clause
         if module == "npc" and HOME.search(clause):

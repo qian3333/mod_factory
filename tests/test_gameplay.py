@@ -21,6 +21,45 @@ def compile_profile(key, **options):
 
 
 class GameplayTests(unittest.TestCase):
+    def test_monster_types_and_legacy_slime(self):
+        from mod_factory.modules.monsters import MONSTERS
+
+        for monster in MONSTERS:
+            with self.subTest(monster=monster):
+                spec, pack, changes = compile_profile("dungeon", monster=monster)
+                bundle = MODULES["dungeon"].sibling(spec, pack)
+                area = bundle["[FTM] Demo.Gameplay/content.json"]["Monster_Spawn_Settings"]["Areas"][0]
+                spawned = area["MonsterTypes"][0]
+                self.assertEqual(spawned["MonsterName"], monster.lower().replace("_", " "))
+                self.assertNotIn("Color", spawned["Settings"])
+                rule = next(iter(changes[4]["Entries"].values()))
+                self.assertTrue(rule["MarkActionApplied"])
+                self.assertIn('ITEM_ID Target "' + monster.replace("_", " ") + '"', rule["Condition"])
+        with self.assertRaisesRegex(ValueError, "rush"):
+            compile_profile("enemy", monster="Bat", behavior="rush")
+        spec, pack, _ = compile_profile("enemy")
+        spawn = MODULES["enemy"].sibling(spec, pack)["[FTM] Demo.Gameplay/content.json"]["Monster_Spawn_Settings"]["Areas"][0]
+        self.assertEqual(spawn["MonsterTypes"][0]["Settings"]["Color"], "119 84 193")
+
+    def test_enemy_points_and_dependencies_share_one_ftm_pack(self):
+        from mod_factory.modules.runtime_content import merge_ftm_bundle
+
+        brief = "放置蝙蝠。放置冲刺史莱姆。"
+        tasks = []
+        for key, goal, species, x, behavior in (("bat", "放置蝙蝠。", "Bat", 3, "vanilla"),
+                                                ("rush", "放置冲刺史莱姆。", "Green_Slime", 4, "rush")):
+            spec, _, _ = compile_profile("enemy", monster=species, spawn_x=x, behavior=behavior)
+            tasks.append(dict(id=key, goals=[goal], module="enemy", assets={}, depends_on=[], spec=spec))
+        plan = {"tasks": tasks, "uncovered": []}
+        merged = {}
+        for node in checked_assignments(plan, brief, "Demo.Gameplay"):
+            merge_ftm_bundle(merged, node.companions(), "Demo.Gameplay")
+        manifest = merged["[FTM] Demo.Gameplay/manifest.json"]
+        self.assertEqual([d["UniqueID"] for d in manifest["Dependencies"]], ["Demo.Gameplay", "ModFactory.Encounters"])
+        tasks[1]["spec"]["spawn_x"] = 3
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            checked_assignments(plan, brief, "Demo.Gameplay")
+
     def test_route_dates_hearts_and_native_event_conditions(self):
         from mod_factory.modules.npc import npc_schedule
 

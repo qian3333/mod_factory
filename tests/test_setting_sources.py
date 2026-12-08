@@ -15,6 +15,28 @@ def target(module, key="one", goals=("g1",), **spec):
 
 
 class SettingSourceTests(unittest.TestCase):
+    def test_monster_quote_matches_the_selected_species(self):
+        for module, quote, species in (("enemy", "矿洞里刷蝙蝠。", "Bat"),
+                                       ("dungeon", "首次击败骷髅才给奖励。", "Skeleton"),
+                                       ("quest", "讨伐三只绿史莱姆。", "Green_Slime")):
+            with self.subTest(module=module):
+                entry = {"id": "g1", **goal(quote, module)}
+                fact = {"goal": "g1", "field": "monster", "quote": quote, "value": species}
+                self.assertFalse(check_facts([fact], [entry], True))
+                self.assertTrue(check_facts([{**fact, "value": "Ghost"}], [entry], True))
+                review = {"goals": [entry]}
+                claims = routed_facts({"settings": [fact]}, review)
+                correct = target(module, monster=species)
+                report, issues = build_report([correct], claims)
+                self.assertFalse(issues)
+                self.assertEqual(report["tasks"]["one"]["fields"]["monster"]["source"], "request")
+                self.assertTrue(build_report([target(module, monster="Ghost")], claims)[1])
+                missing = routed_facts({"settings": []}, review)
+                self.assertEqual(build_report([correct], missing)[0]["status"], "partial")
+        combat = "Add a combat encounter."
+        self.assertTrue(check_facts([{"goal": "g1", "field": "monster", "quote": combat, "value": "Bat"}],
+                                    [goal(combat, "enemy")], True))
+
     def test_explicit_home_equal_to_default_and_omitted_home_have_different_origins(self):
         base = {"home_x": 14, "home_y": 18}
         omitted = target("npc", **base)

@@ -7,17 +7,18 @@ from pathlib import Path
 
 from . import game
 from . import wiki
+from .paths import workspace_root
 from .wiki_index import sync as sync_wiki
 from .project import project_command
 from .project_plan import contract
 from .content import identity, valid_mod_id, valid_text
 from .image_description import check_description
 from .modules import get_module, item, MODULES, report_module
-from .provider import ChatProvider, ProviderError, model_json
+from .provider import ChatProvider, ProviderError, endpoint_key, probe_model
 from .runner import asset_files, build, json_text, read_json, Run, RunError, verified_pack, write_json
 
 
-MODEL_CONFIG = Path("config.json")
+MODEL_CONFIG = None  # 测试或嵌入调用可指定独立配置文件。
 LEGACY_MODULES = {
     "item": ("物品", "examples/four-legged-fish.txt"),
     "skin": ("物品换肤", "examples/tuna-skin.txt"),
@@ -42,7 +43,7 @@ def run_options(parser, *, price_constraints=True):
     request = parser.add_mutually_exclusive_group(required=True)
     request.add_argument("--request", help="自然语言模组需求")
     request.add_argument("--request-file", type=Path, help="UTF-8 需求文件")
-    parser.add_argument("--output", type=Path, default=Path("runs"), help="运行记录与产物目录")
+    parser.add_argument("--output", type=Path, help="运行记录与产物目录，默认使用工作区的 runs")
     parser.add_argument("--retries", type=int, choices=range(4), default=2, help="每个阶段的最大修复次数")
     if price_constraints:
         parser.add_argument("--require", action="append", default=[], help="物品价格约束，格式为 字段=值 或 物品键.字段=值")
@@ -74,8 +75,18 @@ def project_options(parser):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="python -m mod_factory", description="用 AI 生成星露谷物语内容模组")
+    parser = argparse.ArgumentParser(prog="mod-factory", description="用 AI 生成星露谷物语内容模组")
+    parser.add_argument("--workspace", type=Path, help="指定配置、项目和 Wiki 缓存所在的目录")
+    parser.add_argument("--knowledge", choices=("personal", "skills-only"), help="选择本地 Wiki 或仅使用 Skill")
     commands = parser.add_subparsers(dest="command", required=True)
+    web = commands.add_parser("workbench", help="启动本地浏览器工作台")
+    web.add_argument("--port", type=int, default=8765, help="本地监听端口，默认 8765")
+    web.add_argument("--workspace", type=Path, default=argparse.SUPPRESS, help="指定本地工作区")
+    web.add_argument("--knowledge", choices=("personal", "skills-only"), default=argparse.SUPPRESS)
+    web.add_argument("--projects", type=Path, help="项目所在目录，默认使用工作区的 runs")
+    web.add_argument("--open", action="store_true", help="在浏览器中打开工作台")
+    demo = commands.add_parser("demo", help="离线构建骷髅与蝙蝠地牢示例")
+    demo.add_argument("--project", type=Path, help="新项目目录，默认存入工作区")
     probe = commands.add_parser("probe", help="测试文本模型连接")
     api_options(probe)
     catalog = commands.add_parser("modules", help="查看模块、素材规格和样例")
@@ -131,9 +142,9 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def read_model_config():
+def read_model_config(path=None):
     try:
-        config = read_json(MODEL_CONFIG)
+        config = read_json(path or MODEL_CONFIG or workspace_root() / "config.json")
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
@@ -143,21 +154,22 @@ def read_model_config():
     for field in ("url", "apikey", "model"):
         if field in config and not isinstance(config[field], str):
             raise RunError(f"config.json 的 {field} 须为字符串。")
+    keys = config.get("api_keys", {})
+    if not isinstance(keys, dict) or any(not isinstance(v, str) for v in keys.values()):
+        raise RunError("config.json 的 api_keys 须将服务地址映射到字符串。")
     return config
 
 
-def configured_provider(args):
-    config = read_model_config()
+def configured_provider(args, *, interactive=True, config_path=None):
+    config = read_model_config(config_path)
     url = (args.base_url or config.get("url", "")).strip()
     model = (args.model or config.get("model", "")).strip()
     if not url or not model:
         raise RunError("请在 config.json 中填写 url 和 model，或通过命令行提供模型地址和名称。")
     if not 1 <= args.timeout <= 600:
         raise RunError("模型超时须为 1 至 600 秒。")
-    api_key = os.environ.get("MOD_FACTORY_API_KEY")
-    if api_key is None:
-        api_key = config.get("apikey", "").strip() or None
-    if api_key is None and sys.stdin.isatty():
+    api_key = endpoint_key(url, config)
+    if api_key is None and interactive and sys.stdin.isatty():
         api_key = getpass.getpass("API Key（本地无鉴权服务可留空）: ")
     return ChatProvider(url, model, api_key, args.timeout)
 
@@ -316,7 +328,26 @@ def list_modules(selected):
 
 def main(argv=None):
     args = parse_args(argv)
+    overrides = {}
+    if args.workspace is not None:
+        overrides["MOD_FACTORY_WORKSPACE"] = str(args.workspace.expanduser().resolve())
+    if args.knowledge is not None:
+        overrides["MOD_FACTORY_KNOWLEDGE"] = args.knowledge
+    previous = {key: os.environ.get(key) for key in overrides}
+    os.environ.update(overrides)
     try:
+        root = workspace_root()
+        if hasattr(args, "output") and args.output is None:
+            args.output = root / "runs"
+        if args.command == "workbench":
+            from .workbench import serve
+            return serve(args.projects or root / "runs", MODEL_CONFIG or root / "config.json", args.port, args.open)
+        if args.command == "demo":
+            from .workbench import Workbench
+            app = Workbench(root / "runs", MODEL_CONFIG or root / "config.json")
+            directory, state = app.demo(args.project.resolve() if args.project else None)
+            print(json_text({"project": str(directory), "status": state["status"], "release": state.get("release")}), end="")
+            return int(state["status"] != "built")
         if args.command == "wiki":
             if args.operation == "sync":
                 result = sync_wiki(args.source)
@@ -331,10 +362,7 @@ def main(argv=None):
                 raise ValueError("任务时限须为 1 至 86400 秒。")
             return project_command(args, configured_provider, read_request)
         if args.command == "probe":
-            provider = configured_provider(args)
-            result = model_json(provider.complete('只返回 JSON 对象 {"ok":true}。', {}))
-            if result != {"ok": True}:
-                raise RunError("模型已响应，但返回结果不符合探测格式。")
+            probe_model(configured_provider(args))
             print("模型连接通过。")
             return 0
         if args.command in {"create", "revise"}:
@@ -358,6 +386,12 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("运行已取消。", file=sys.stderr)
         return 130
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 if __name__ == "__main__":

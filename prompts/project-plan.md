@@ -13,7 +13,7 @@ intent 和 wiki_evidence 含逐项目标、已选 Skill 及文档复核决定。
 - 核对 intent.prices。用 entry 找到对应目标，将固定买价和出货价写入对应任务的 spec。field 为 context 的记录保留原文用途。
 - 核对 intent.settings。按 goal 和 subject 找到任务。按引句填写已指定的值。省略 value 的记录保留为待确认。
 - spec 包含全部必填字段。按需求填写标为 optional 的字段。name、description 用简短的中文。根据 constraints 选择字段值。
-- assets 把目录中的每个素材槽映射到素材别名。优先使用已上传别名。缺少素材时给出一个英文别名，程序会提示补交。
+- assets 把目录中的每个素材槽映射到素材别名。能确定用途时，按原样使用输入中已上传的别名。缺少素材时给出一个英文别名，继续提交分工。工作台会按用户选择提示上传或补画缺图。如果多份已上传素材的归属影响玩法且无法确定，再询问用户。
 - depends_on 列出真正依赖的任务 ID。独立任务传空数组。
 
 如果输入有 map_tiles，按素材别名查找已上传地图的格子。坐标从左上角 (0,0) 开始，各范围含两端。地图的到达点、出口、NPC 站位和事件演员使用 standable_x。墙面调查点使用 interactive_x。玩家明确指定的格子和素材冲突时，说明冲突并请求澄清。坐标交给你决定时，请从可用范围选格。
@@ -21,6 +21,7 @@ intent 和 wiki_evidence 含逐项目标、已选 Skill 及文档复核决定。
 制作配方若产出本包新普通物品，在 spec.output_id 写 {"from":"物品任务ID"}。程序会自动建立依赖。其它可引用字段见模块的 references。数组中的项目也遵循同一规则。原版角色、地点和物品使用目录中的字符串 ID。
 同一种新鱼既要能钓到又要能买到时，分给 fish 和 shop 两个任务。fish 登记鱼种、图标、钓获条件和基础出货价。shop 将 spec.item_id 写为 {"from":"鱼种任务ID"}，并填写购买价。威利的商店为 FishShop。需求未限制日期或每日库存时，将对应的 day 或 stock 写为 null。
 普通物品的固定价库存由 item 一起写入。dungeon 自带地图和刷怪。automation 自带加工规则。
+每个刷怪点分配一个任务。用 monster 指定怪物。地牢任务放置击败后发奖的种类。其他刷怪点用 enemy，通过 location 的 {"from":"地牢任务ID"} 引用该地点。讨伐任务用同一份怪物 ID 清单。
 每个新角色建一个 npc 任务，各用独立 ID、站位和素材别名。原版村民直接使用内部 ID。为双胞胎、夫妻或好友加顶层 groups，例如 [{"kind":"twins","members":["alan","chao"]}]。twins 恰有两人且生日相同，couple 恰有两人，friends 有两人或更多。程序双向登记关系。成员之间无需相互添加 depends_on。原文未指定关系时可省略 groups。
 每人独立设置初见和日常对白。玩家要求专属礼物喜好或收礼回应时填写 gifts，每种物品只列一次，item_id 可引用本包物品或鱼。用 routes 按 default、rain、Mon 或 spring_Mon 等键列出 stops。每站填 time、location、x、y、facing。home_location 和站点的 location 均可引用本包地图。time 默认表示出发。用户指定到达时刻时，加 timing=arrive。旧版 daily_route、rain_route 用于固定站点。
 一场多人演出建一个 event 或 festival 任务。在 cast 中为每人填写 alias、npc、x、y、facing。以 "Willy" 让威利入场，以 {"from":"alan"} 让本包角色入场。步骤的 actor 指定发言、转向或移动的人。

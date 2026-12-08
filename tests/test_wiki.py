@@ -43,6 +43,15 @@ class Provider:
 
 
 class WikiTests(unittest.TestCase):
+    def test_skills_only_skips_cached_text_and_sync(self):
+        with patch.dict("os.environ", {"MOD_FACTORY_KNOWLEDGE": "skills-only"}):
+            with patch.object(wiki, "open_index", side_effect=AssertionError("read Wiki")):
+                self.assertEqual(wiki.search("日程", "npc")["sources"], [])
+                self.assertEqual(wiki.status()["status"], "disabled")
+            from mod_factory.wiki_index import sync
+            with self.assertRaisesRegex(ValueError, "Skill"):
+                sync()
+
     def setUp(self):
         self.cache = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict("os.environ", {"MOD_FACTORY_WIKI_DIR": str(self.cache)}))

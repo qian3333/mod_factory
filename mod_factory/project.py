@@ -13,14 +13,19 @@ from .content import FORMAT, expected_manifest, valid_mod_id
 from .guidance import for_task
 from .gameplay_conditions import Target
 from .modules import item
+from .modules.runtime_content import merge_ftm_bundle
 from .project_plan import checked_assignments, contract
-from .runner import RunError, checked_zip_digest, json_text, read_json, sha256, write_json
+from .runner import RunError, checked_zip_digest, json_text, read_json, replace_file, sha256, write_json
 from .setting_sources import build_report, format_report
 
 
+class ProjectBusy(RunError):
+    pass
+
+
 @contextmanager
-def project_lock(root):
-    with (root / ".lock").open("a+b") as stream:
+def project_lock(root, filename=".lock", *, busy_message="已有进程正在修改项目。可以用 project status 查看进度。"):
+    with (root / filename).open("a+b") as stream:
         stream.seek(0)
         try:
             if os.name == "nt":
@@ -30,7 +35,7 @@ def project_lock(root):
                 import fcntl
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise RunError("已有进程正在修改项目。可以用 project status 查看进度。") from None
+            raise ProjectBusy(busy_message) from None
         yield
 
 
@@ -48,7 +53,11 @@ def import_assets(root, state, assignments):
         if not path.exists() or sha256(path.read_bytes()) != digest:
             with tempfile.NamedTemporaryFile(dir=assets_dir, delete=False) as stream:
                 stream.write(data)
-            Path(stream.name).replace(path)
+            temporary = Path(stream.name)
+            try:
+                replace_file(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
         if state["assets"].get(alias) != digest:
             state["assets"][alias] = digest
             changed.add(alias)
@@ -155,8 +164,12 @@ def checked_fragment(root, node, record, assets):
 def publish(root, state, nodes):
     main = f"[CP] {state['mod_id']}/"
     files, changes, dependencies = {}, [], {}
+    ftm = {}
     for node in nodes:
         patches, paths = checked_fragment(root, node, state["tasks"][node.key], state["assets"])
+        if node.module.KEY in ("enemy", "dungeon"):
+            bundle = {name: read_json(paths.pop(name)) for name in node.companions()}
+            merge_ftm_bundle(ftm, bundle, state["mod_id"])
         for name, path in paths.items():
             if name in files:
                 raise ValueError(f"组包时发现重复文件 {name}。")
@@ -165,6 +178,8 @@ def publish(root, state, nodes):
         for dep in node.pack.get("dependencies", ()):
             name, version = dep["UniqueID"], tuple(map(int, dep["MinimumVersion"].split(".")))
             dependencies[name] = max(dependencies.get(name, ()), version)
+    if ftm.keys() & files.keys():
+        raise ValueError("其他任务试图覆盖已合并的 FTM 文件。")
     identity = {**nodes[0].pack, "dependencies": [
         {"UniqueID": name, "MinimumVersion": ".".join(map(str, version)), "IsRequired": True}
         for name, version in sorted(dependencies.items())]}
@@ -177,12 +192,13 @@ def publish(root, state, nodes):
         with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
             archive.writestr(ZipInfo(main + "manifest.json"), json_text(manifest), ZIP_DEFLATED)
             archive.writestr(ZipInfo(main + "content.json"), json_text({"Format": FORMAT, "Changes": changes}), ZIP_DEFLATED)
-            for name, source in sorted(files.items()):
-                archive.writestr(ZipInfo(name), source.read_bytes(), ZIP_DEFLATED)
+            for name in sorted(files.keys() | ftm.keys()):
+                data = json_text(ftm[name]).encode("utf-8") if name in ftm else files[name].read_bytes()
+                archive.writestr(ZipInfo(name), data, ZIP_DEFLATED)
         digest = checked_zip_digest(temporary)
         path = release / f"{state['mod_id']}-r{state['revision']}-{digest[:12]}.zip"
         if not path.exists() or sha256(path.read_bytes()) != digest:
-            temporary.replace(path)
+            replace_file(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return {"zip": path.relative_to(root).as_posix(), "sha256": digest,
@@ -397,45 +413,45 @@ def execute(root, state, args, provider_factory):
     write_json(path, state)
 
 
-def project_command(args, provider_factory, request_reader):
-    root = args.project.resolve()
-    path = root / "project.json"
-    if args.operation == "status":
-        state = read_json(path)
-        print(format_report(setting_status(root, state)) if args.settings else json_text(summary(root, state)))
-        return 0
-    if args.operation == "new":
-        request = request_reader(args)
-        mod_id = args.mod_id or "Local.Project" + os.urandom(5).hex()
-        if not valid_mod_id(mod_id):
-            raise ValueError("模组 ID 须使用作者.项目格式。")
-        root.mkdir(parents=True, exist_ok=False)
+def create_project(root, request, mod_id, retries, assets, *, original_request=None, answers=()):
+    mod_id = mod_id or "Local.Project" + os.urandom(5).hex()
+    if not valid_mod_id(mod_id):
+        raise ValueError("模组 ID 须使用作者.项目格式。")
+    root.mkdir(parents=True, exist_ok=False)
     with project_lock(root):
-        if args.operation == "new":
-            state = {"schema": 1, "revision": 1, "status": "pending", "mod_id": mod_id, "request": request,
-                     "original_request": request,
-                     "assets": {}, "retries": args.retries, "plan": None, "planner": {"status": "pending"},
-                     "tasks": {}, "release": None}
-            write_json(path, state)
-            import_assets(root, state, args.asset)
-            write_json(path, state)
-        else:
-            state = read_json(path)
+        state = {"schema": 1, "revision": 1, "status": "pending", "mod_id": mod_id, "request": request,
+                 "original_request": original_request or request, "assets": {}, "retries": retries, "plan": None,
+                 "planner": {"status": "pending"}, "tasks": {}, "release": None}
+        if answers:
+            state["answers"] = list(answers)
+        write_json(root / "project.json", state)
+        import_assets(root, state, assets)
+        write_json(root / "project.json", state)
+
+
+def attach_assets(root, state, assignments):
+    changed = import_assets(root, state, assignments)
+    if changed:
+        nodes = checked_assignments(state["plan"], state["request"], state["mod_id"]) if state["plan"] else []
+        affected = set()
+        for node in nodes:
+            if changed.intersection(node.bindings.values()) or affected.intersection(node.depends):
+                affected.add(node.key)
+                record = state["tasks"][node.key]
+                for field in ("before_blocked", "blocked_by", "root_causes"):
+                    record.pop(field, None)
+                record.update(status="pending", message="素材已更新。")
+        if affected or not nodes:
+            state.update(revision=state["revision"] + 1, status="pending", release=None)
+    write_json(root / "project.json", state)
+
+
+def update_project(root, args, provider_factory):
+    path = root / "project.json"
+    with project_lock(root):
+        state = read_json(path)
         if args.operation == "asset":
-            changed = import_assets(root, state, args.asset)
-            if changed:
-                nodes = checked_assignments(state["plan"], state["request"], state["mod_id"]) if state["plan"] else []
-                affected = set()
-                for node in nodes:
-                    if changed.intersection(node.bindings.values()) or affected.intersection(node.depends):
-                        affected.add(node.key)
-                        record = state["tasks"][node.key]
-                        for field in ("before_blocked", "blocked_by", "root_causes"):
-                            record.pop(field, None)
-                        record.update(status="pending", message="素材已更新。")
-                if affected or not nodes:
-                    state.update(revision=state["revision"] + 1, status="pending", release=None)
-            write_json(path, state)
+            attach_assets(root, state, args.asset)
         elif args.operation == "answer":
             if state["plan"] is not None or state["planner"]["status"] != "waiting_input":
                 raise ValueError("当前项目没有待回答的规划问题。")
@@ -450,5 +466,17 @@ def project_command(args, provider_factory, request_reader):
             write_json(path, state)
         else:
             execute(root, state, args, provider_factory)
-        print(json_text(summary(root, state)))
-        return int(args.operation in ("new", "resume") and state["status"] != "built")
+        return state
+
+
+def project_command(args, provider_factory, request_reader):
+    root = args.project.resolve()
+    if args.operation == "status":
+        state = read_json(root / "project.json")
+        print(format_report(setting_status(root, state)) if args.settings else json_text(summary(root, state)))
+        return 0
+    if args.operation == "new":
+        create_project(root, request_reader(args), args.mod_id, args.retries, args.asset)
+    state = update_project(root, args, provider_factory)
+    print(json_text(summary(root, state)))
+    return int(args.operation in ("new", "resume") and state["status"] != "built")
