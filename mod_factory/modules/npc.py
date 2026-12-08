@@ -27,17 +27,25 @@ ROUTE_STOPS = {
     "BusStop 22 5": "公交站驻点", "Town 47 87": "镇南", "Town 73 54": "镇东",
     "Beach 13 39": "海滩西侧", "Beach 30 34": "海滩东侧",
 }
-ROUTE_POINT = {"time": integer(610, 2550), "stop": enum(ROUTE_STOPS),
+TIMING = optional(enum(("depart", "arrive")), "time 默认是出发时刻。指定到达时刻时用 arrive。")
+ROUTE_POINT = {"time": integer(610, 2550), "timing": TIMING, "stop": enum(ROUTE_STOPS),
                "facing": {**integer(0, 3), "description": "0 上、1 右、2 下、3 左。"}}
 ROUTE_FIELDS = {
-    "daily_route": {"optional": True, "rows": ROUTE_POINT, "max_rows": 119, "description": "常规日程。time 是出发时刻。"},
+    "daily_route": {"optional": True, "rows": ROUTE_POINT, "max_rows": 119, "description": "常规日程。"},
     "rain_route": {"optional": True, "rows": ROUTE_POINT, "max_rows": 119, "description": "普通雨天替换整条常规路线。"},
 }
 TOWNS = ("BusStop", "Town", "Beach", "Mountain", "Forest", "SeedShop", "Saloon", "ScienceHouse")
+DEFAULT_HOME = "BusStop"
+
+
+def home_location(plan):
+    return plan.get("home_location", DEFAULT_HOME)
+
+
 SEASON_KEYS = ("spring", "summer", "fall", "winter")
 ROUTE_KEYS = ("default", "rain", *SEASON_KEYS, *WEEKDAYS, *(f"{s}_{d}" for s in SEASON_KEYS for d in WEEKDAYS))
 STOP = {"location": enum(TOWNS), "x": integer(0, 200), "y": integer(0, 200), "time": integer(600, 2550),
-        "facing": integer(0, 3)}
+        "facing": integer(0, 3), "timing": TIMING}
 CALENDAR = {"home_location": optional(enum(TOWNS)), "routes": optional({"min_rows": 1, "max_rows": 128,
             "rows": {"key": enum(ROUTE_KEYS), "day": optional(integer(1, 28)), "min_hearts": optional(integer(1, 10)),
                      "stops": {"min_rows": 1, "max_rows": 119, "rows": STOP}}}),
@@ -102,12 +110,12 @@ def npc_errors(plan):
             for stop in route["stops"]:
                 time = stop["time"]
                 if time <= previous or time % 100 >= 60 or time % 10:
-                    errors.append("每条路线的出发时刻须递增且为有效十分钟刻度。")
+                    errors.append("每条路线的站点时刻须递增且为有效十分钟刻度。")
                 previous = time
         return errors
     if not ROUTE_FIELDS.keys() & plan.keys():
         return errors
-    home = f"{plan.get('home_location', 'BusStop')} {plan['home_x']} {plan['home_y']}"
+    home = f"{home_location(plan)} {plan['home_x']} {plan['home_y']}"
     if home not in ROUTE_STOPS:
         errors.append(f"路线起点 {home} 未收录。当前公交站驻点为 BusStop 22 5。")
     for field in ROUTE_FIELDS:
@@ -139,7 +147,7 @@ def npc_patches(plan, pack):
     character = {
         "DisplayName": plan["name"], "BirthSeason": plan["birth_season"], "BirthDay": plan["birth_day"],
         "HomeRegion": "Town", "CanBeRomanced": False,
-        "Home": [{"Id": "Default", "Location": plan.get("home_location", "BusStop"), "Tile": {"X": plan["home_x"], "Y": plan["home_y"]}, "Direction": "down"}],
+        "Home": [{"Id": "Default", "Location": home_location(plan), "Tile": {"X": plan["home_x"], "Y": plan["home_y"]}, "Direction": "down"}],
     }
     if "gender" in plan:
         character["Gender"] = plan["gender"]
@@ -162,11 +170,23 @@ def npc_patches(plan, pack):
     return patches
 
 
-def npc_schedule(plan):
-    home = f"610 {plan.get('home_location', 'BusStop')} {plan['home_x']} {plan['home_y']} 2"
+def schedule_script(stops):
+    commands = []
+    for stop in stops:
+        clock = ("a" if stop.get("timing") == "arrive" else "") + str(stop["time"])
+        tile = stop["stop"] if "stop" in stop else f"{stop['location']} {stop['x']} {stop['y']}"
+        commands.append(f"{clock} {tile} {stop['facing']}")
+    return "/".join(commands)
+
+
+def schedule_entries(plan):
+    """每个游戏日程键对应方案中的路线及编译后的脚本。None 表示住所默认日程。"""
+    home = (None, f"610 {home_location(plan)} {plan['home_x']} {plan['home_y']} 2")
     if "routes" in plan:
-        routes = {route_key(row): "/".join(f"{p['time']} {p['location']} {p['x']} {p['y']} {p['facing']}"
-                                       for p in row["stops"]) for row in plan["routes"]}
+        routes = {}
+        for row in plan["routes"]:
+            key = route_key(row)
+            routes[key] = (key, schedule_script(row["stops"]))
         season_only = plan.get("spring_fallback") == "season_only"
         routes.setdefault("default", home if season_only else routes.get("spring", home))
         routes.setdefault("spring", routes["default"])
@@ -176,13 +196,10 @@ def npc_schedule(plan):
                 routes.setdefault(season, routes["default"])
         return routes
     if ROUTE_FIELDS.keys() & plan.keys():
-        def script(points):
-            return "/".join(f"{p['time']} {p['stop']} {p['facing']}" for p in points)
-
-        daily = script(plan["daily_route"]) if "daily_route" in plan else home
+        daily = ("daily_route", schedule_script(plan["daily_route"])) if "daily_route" in plan else home
         schedule = {"spring": daily, "default": daily}
         if "rain_route" in plan:
-            schedule["rain"] = script(plan["rain_route"])
+            schedule["rain"] = ("rain_route", schedule_script(plan["rain_route"]))
         return schedule
 
     # 旧项目恢复时会按方案重新计算文件哈希。保留原有固定日程。
@@ -190,6 +207,10 @@ def npc_schedule(plan):
     if "home_location" in plan or SOCIAL_FIELDS.keys() & plan.keys():
         schedule["spring"] = home
     return schedule
+
+
+def npc_schedule(plan):
+    return {key: script for key, (_, script) in schedule_entries(plan).items()}
 
 
 def npc_files(plan, pack):

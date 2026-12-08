@@ -20,7 +20,7 @@ from mod_factory import __main__ as cli
 from mod_factory.content import FORMAT, expected_manifest
 from mod_factory.icons import placeholder
 from mod_factory.modules import MODULES, item, recipe
-from mod_factory.project import project_lock
+from mod_factory.project import project_lock, setting_status
 from mod_factory.project_plan import checked_assignments, contract, task_identity
 from mod_factory.runner import ROOT, read_json, sha256, write_json
 from mod_factory.wiki_index import install as install_wiki
@@ -80,7 +80,7 @@ def project_intent(plan):
                     prices.append({"entry": f"g{len(goals)}", "field": role, "value": amount, "evidence": quote})
     goals.extend({"quote": g["goal"], "meaning": g["reason"], "kind": "unsupported", "module": None,
                   "skills": [], "query": ""} for g in plan["uncovered"])
-    return {"goals": goals, "requirements": [], "preferences": [], "prices": prices}
+    return {"goals": goals, "requirements": [], "preferences": [], "prices": prices, "settings": []}
 
 
 def response_body(reply):
@@ -178,6 +178,52 @@ class ProjectTests(unittest.TestCase):
             options += ["--plan", source]
         return self.invoke("new", *self.api, "--request", self.request, "--mod-id", MOD, "--retries", 0,
                            *options, *args, expected=expected)
+
+    def test_settings_use_the_accepted_plan_before_assets_and_survive_resume(self):
+        self.request = "把徽章上架到威利的鱼店。出货价 65 金。"
+        spec = {"name": "徽章", "description": "一枚徽章。", "shop_id": "FishShop", "sell_price": 65,
+                "shop_price": 130, "edibility": -300}
+        self.plan = {"tasks": [task("badge", "item", spec, self.request, icon="icon")], "uncovered": []}
+        intent = project_intent(self.plan)
+        intent["settings"] = [{"goal": "g1", "field": "shop_id", "value": "FishShop", "quote": "上架到威利的鱼店"}]
+        wrong = copy.deepcopy(self.plan)
+        wrong["tasks"][0]["spec"]["shop_id"] = "SeedShop"
+        self.server.replies.extend([intent, wrong, self.plan])
+        state = self.new("--retries", 1, with_icon=False, expected=1)
+        self.assertIn("badge.shop_id", json.dumps(self.server.calls[-1], ensure_ascii=False))
+        self.assertEqual(state["tasks"]["badge"]["status"], "waiting_input")
+        source = setting_status(self.root, state)
+        fields = source["tasks"]["badge"]["fields"]
+        self.assertEqual((fields["shop_id"]["value"], fields["shop_id"]["source"]), ("FishShop", "request"))
+        self.assertEqual(fields["shop_id"]["evidence"], [{"goal": "g1", "quote": "上架到威利的鱼店"}])
+        self.assertEqual((fields["sell_price"]["source"], fields["shop_price"]["source"]), ("request", "model"))
+        self.invoke("asset", "--asset", f"icon={self.icon}")
+        self.server.replies.append(author_reply("badge", self.plan))
+        built = self.invoke("resume", *self.api)
+        self.assertEqual(built["setting_sources"], state["setting_sources"])
+        release = self.root / built["release"]["zip"]
+        with ZipFile(release) as archive:
+            self.assertFalse(any("setting-sources" in n for n in archive.namelist()))
+        count = len(self.server.calls)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["project", "status", "--project", str(self.root), "--settings"]), 0)
+        self.assertIn("上架商店  威利的鱼店（FishShop）  · 玩家原话", output.getvalue())
+        self.assertIn("130  · 模型补全", output.getvalue())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["project", "status", "--project", str(self.root)]), 0)
+        self.assertEqual(json.loads(output.getvalue())["setting_sources"], source)
+        self.assertEqual(self.invoke("resume", *self.api)["release"], built["release"])
+        self.assertEqual(len(self.server.calls), count)
+        (self.root / source["record"]).write_text("{}", encoding="utf-8")
+        self.assertEqual(setting_status(self.root, built)["status"], "unavailable")
+        self.assertEqual(sha256(release.read_bytes()), built["release"]["sha256"])
+
+    def test_settings_from_a_supplied_plan_keep_their_origin(self):
+        state = self.new(from_file=True, with_icon=False, expected=1)
+        source = setting_status(self.root, state)
+        fields = source["tasks"]["wood"]["fields"]
+        self.assertEqual(fields["shop_id"]["source"], "supplied")
+        self.assertNotIn("evidence", fields["shop_price"])
 
     def test_upstream_and_consumer_failures_resume_and_publish_once(self):
         self.server.replies.extend([project_intent(self.plan), self.plan, {}])
@@ -291,6 +337,7 @@ class ProjectTests(unittest.TestCase):
         for i, step in enumerate(self.plan["tasks"], 1):
             step.update(goals=[self.request], goal_ids=[f"g{i}"])
         intent = project_intent(self.plan)
+        intent["settings"] = [{"goal": "g2", "field": "shop", "value": "FishShop", "quote": "威利以100金出售"}]
         wrong_binding = copy.deepcopy(self.plan)
         wrong_binding["tasks"][0]["goal_ids"] = ["g2"]
         wrong_binding["tasks"][1]["goal_ids"] = ["g1"]
@@ -303,6 +350,12 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("goal_ids", " ".join(issues[3]))
         self.assertIn("指定的 100", " ".join(issues[4]))
         self.assertEqual(state["tasks"]["purple_fish"]["status"], "waiting_input")
+        sources = setting_status(self.root, state)["tasks"]
+        fish_fields = sources["purple_fish"]["fields"]
+        shop_fields = sources["willy_stock"]["fields"]
+        self.assertEqual(fish_fields["price"]["evidence"][0]["goal"], "g1")
+        self.assertEqual(shop_fields["price"]["evidence"][0]["goal"], "g2")
+        self.assertEqual(shop_fields["shop"]["evidence"], [{"goal": "g2", "quote": "威利以100金出售"}])
         self.assertIn("16×16 PNG", state["tasks"]["purple_fish"]["message"])
         self.assertIsNone(state["release"])
         self.invoke("asset", "--asset", f"icon={self.icon}")
@@ -340,11 +393,21 @@ class ProjectTests(unittest.TestCase):
         self.plan = read_json(base / "project-twins.plan.json")
         rain = {"kind": "npc_rain", "module": "npc", "subject": "阿澜", "quote": "雨天留在屋内",
                 "expected": {"mode": "stay", "location": "home"}}
+        monday = {"quote": "春季周一改去公交站", "when": {"season": "spring", "weekday": "Mon"}}
+        route = {"kind": "npc_schedule", "module": "npc", "subject": "阿澜"}
+        daily = {**route, "quote": "平日去海滩", "expected": {"when": {}, "except": [monday], "mode": "visit", "location": "Beach"}}
+        special = {**route, "quote": monday["quote"], "expected": {"when": monday["when"], "mode": "visit", "location": "BusStop"}}
         hearts = {"kind": "event_hearts", "module": "event", "subject": None, "quote": "和威利达到两心后",
                   "expected": {"friend": "Willy", "hearts": 2}}
+        people = ["阿澜", "阿潮", "Willy"]
+        meeting = {"module": "event", "subject": None, "quote": "双胞胎和威利在公交站碰面"}
+        scene_checks = [hearts, {**meeting, "kind": "event_location", "expected": {"location": "BusStop"}},
+                        {**meeting, "kind": "event_cast", "expected": {"actors": people, "mode": "includes"}}]
+        scene_checks.extend({**meeting, "kind": "event_speech", "quote": "三人各自发言", "expected": {"actor": actor}}
+                            for actor in people)
         conditions = {"goals": [{"goal": "g1", "checks": [], "unverified": []},
-                                {"goal": "g2", "checks": [rain], "unverified": []},
-                                {"goal": "g5", "checks": [hearts], "unverified": []}]}
+                                {"goal": "g2", "checks": [rain, daily, special], "unverified": []},
+                                {"goal": "g5", "checks": scene_checks, "unverified": []}]}
         self.server.replies.extend([project_intent(self.plan), conditions, self.plan])
         files = {"fish": "four-legged-fish.png", "room": "tide-room.tmx", "tiles": "tiles.png",
                  "alan_walk": "alan-walk.png", "chao_walk": "alan-walk.png",
@@ -422,11 +485,20 @@ class ProjectTests(unittest.TestCase):
         base = FIXTURE.parent
         self.plan = read_json(base / "project-shoreline.plan.json")
         self.request = (base / "requests/shoreline.txt").read_text(encoding="utf-8").strip()
-        day_route = {"quote": "春季周一和她达到四心后，她去观测屋", "reason": "此约束需要检查 NPC 的星期日程及其好感门槛。"}
+        special_dates = [{"quote": "夏季十七日她去海滩", "when": {"season": "summer", "day": 17}},
+                         {"quote": "春季周一和她达到四心后，她去观测屋", "when": {"season": "spring", "weekday": "Mon", "min_hearts": 4}}]
+        npc_route = {"kind": "npc_schedule", "module": "npc", "subject": "阿澜"}
+        routes = [{**npc_route, "quote": date["quote"], "expected": {"when": date["when"], "location": loc, "mode": "visit"}}
+                  for date, loc in zip(special_dates, ("Beach", "观测屋"))]
+        routes.append({**npc_route, "quote": "其他普通日留在公交站", "expected": {"when": {}, "except": special_dates,
+                                                                                 "location": "BusStop", "mode": "stay"}})
         event_gate = {"quote": "玩家看过威利赠送鱼竿的原版事件后", "reason": "此约束需要核对原版事件 ID 和前置条件。"}
+        meeting = {"module": "event", "subject": None, "quote": "阿澜、阿潮和威利在海滩碰面"}
+        scene_checks = [{**meeting, "kind": "event_location", "expected": {"location": "Beach"}},
+                        {**meeting, "kind": "event_cast", "expected": {"actors": ["阿澜", "阿潮", "Willy"], "mode": "includes"}}]
         conditions = {"goals": [{"goal": "g1", "checks": [], "unverified": []},
-                                {"goal": "g2", "checks": [], "unverified": [day_route]},
-                                {"goal": "g4", "checks": [], "unverified": [event_gate]}]}
+                                {"goal": "g2", "checks": routes, "unverified": []},
+                                {"goal": "g4", "checks": scene_checks, "unverified": [event_gate]}]}
         self.server.replies.extend([project_intent(self.plan), conditions, self.plan])
         slots = {"room": "tide-room.tmx", "tiles": "tiles.png", "alan_walk": "alan-walk.png",
                  "alan_face": "alan-portrait.png", "chao_walk": "alan-walk.png"}

@@ -54,13 +54,13 @@ def plan(item):
     return {"status": "ready", "item": item}
 
 
-def intent(*prices, goal="新增月露糖。", skills=()):
+def intent(*prices, goal="新增月露糖。", skills=(), settings=()):
     def reply(context):
         module = context["module"]
         matches = skills or [(MODULES[module].CORE_SKILLS[0], goal)]
         return {"goals": [{"quote": context["request"], "meaning": goal, "kind": "implement", "module": module,
                            "skills": [{"id": name, "reason": reason} for name, reason in matches], "query": ""}],
-                "requirements": [], "preferences": [], "prices": list(prices)}
+                "requirements": [], "preferences": [], "prices": list(prices), "settings": list(settings)}
     return reply
 
 
@@ -260,6 +260,7 @@ class HarnessTest(unittest.TestCase):
                 "shop_id": "FishShop", "shop_price": 100, "sell_price": 50}
         request_intent = intent(
             price("shop_price", 100, "玩家在商店购买它需要 100 金"), goal="在威利的鱼店上架四条腿鱼。",
+            settings=[{"goal": "g1", "field": "shop_id", "value": "FishShop", "quote": "上架到威利的鱼店"}],
             skills=(("stardew-objects", "登记四条腿鱼。"), ("stardew-shops", "在威利的鱼店上架。")),
         )
         model = self.start_provider({"ok": True}, {"ok": True}, request_intent, plan(fish),
@@ -280,6 +281,10 @@ class HarnessTest(unittest.TestCase):
         run = next((self.root / "fish").glob("run-*"))
         report = read_json(run / "report.json")
         self.assertEqual(report["item"], fish)
+        fields = read_json(run / report["setting_sources"]["record"])["tasks"]["item"]["fields"]
+        self.assertEqual((fields["shop_id"]["source"], fields["sell_price"]["source"]), ("request", "model"))
+        self.assertEqual((fields["shop_price"]["source"], fields["shop_price"]["command"]), ("command", "--require shop_price=100"))
+        self.assertEqual(fields["shop_price"]["evidence"][0]["quote"], "玩家在商店购买它需要 100 金")
         evidence = read_json(run / report["wiki"]["record"])
         first_input = json.loads(model.calls[2][2]["messages"][1]["content"])
         self.assertNotIn("wiki_evidence", first_input)
@@ -334,6 +339,8 @@ class HarnessTest(unittest.TestCase):
         revised = read_json(revised_folder / "report.json")
         self.assertEqual(revised["module"], "item")
         self.assertEqual(revised["item"], changed_item)
+        fields = read_json(revised_folder / revised["setting_sources"]["record"])["tasks"]["item"]["fields"]
+        self.assertEqual([fields[k]["source"] for k in ("shop_price", "sell_price", "shop_id")], ["request", "previous", "previous"])
         self.assertEqual(first["pack_sha256"]["assets/item.png"], revised["pack_sha256"]["assets/item.png"])
         self.assertEqual(read_json(original / "report.json"), first)
         diff = (revised_folder / "changes.diff").read_text(encoding="utf-8")
@@ -483,6 +490,10 @@ class HarnessTest(unittest.TestCase):
         second = next((self.root / "revised").glob("run-*"))
         second_report = read_json(second / "report.json")
         self.assertEqual(second_report["item"], revised)
+        origins = read_json(first / report["setting_sources"]["record"])["tasks"]
+        self.assertEqual(origins["golden_fruit"]["fields"]["shop_price"]["command"], "--require golden_fruit.shop_price=240")
+        self.assertEqual(origins["silver_leaf"]["fields"]["sell_price"]["source"], "request")
+        self.assertNotIn("evidence", origins["moon_candy"]["fields"]["sell_price"])
         self.assertIn("golden_fruit.sell_price", read_json(second / "calls" / "002.json")["issues"][0])
         for filename in report["asset_sources"]:
             self.assertEqual(report["pack_sha256"][filename], second_report["pack_sha256"][filename])
@@ -625,8 +636,10 @@ class HarnessTest(unittest.TestCase):
             reply = intent(goal=module.request, skills=((module.guide_skill, "使用当前内容领域的生成说明。"),))
             replies.append(reply)
             if module.KEY in condition_modules:
-                # 这三个基础示例都没有雨天日程、事件好感门槛或禁止项。
-                replies.append({"goals": [{"goal": "g1", "checks": [], "unverified": []}]})
+                checks = [] if module.KEY == "npc" else [{
+                    "kind": "event_location", "module": module.KEY, "subject": None, "quote": "在公交站",
+                    "expected": {"location": "BusStop"}}]
+                replies.append({"goals": [{"goal": "g1", "checks": checks, "unverified": []}]})
             replies.append({"status": "ready", module.KEY: plan})
         provider = self.start_provider(*replies)
         game, patcher = self.game_fixture()

@@ -69,6 +69,8 @@ def project_options(parser):
             op.add_argument("--retry", action="append", default=[], help="任务 ID、@plan 或 @service。")
         if name == "answer":
             op.add_argument("--text", required=True)
+        if name == "status":
+            op.add_argument("--settings", action="store_true", help="只显示方案中的设定、来源和引句。")
 
 
 def parse_args(argv):
@@ -260,6 +262,8 @@ def run_build(args):
     run = Run(args.output.resolve(), configured_provider(args), args.retries, module)
     print(f"运行目录 {run.path}", flush=True)
     report = build(run, request, settings, image_mode, images, previous, allowed, entry, requirements, description)
+    if "setting_sources" in report:
+        print(f"设定来源 {run.path / report['setting_sources']['record']}")
     if "not_synced" in report.get("wiki", {}).get("lookup_status", ()):
         print("本次运行缺少 Wiki 索引。运行 wiki sync 后，新运行可检索正文。", file=sys.stderr)
     if report["status"] != "built":

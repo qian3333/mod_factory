@@ -23,6 +23,7 @@ SHOPS = {
     "AnimalShop": "玛妮的牧场",
     "FishShop": "威利的鱼店",
 }
+PLAN_DEFAULT_SHOP = "SeedShop"
 PLAN_CONTEXT = {"shops": SHOPS, "categories": CATEGORIES, "optional_fields": ["category", "giftable", "trashable"]}
 ENTRY_KEY = r"[a-z][a-z0-9_]{0,31}"
 PRICE_FIELDS = ("shop_price", "sell_price")

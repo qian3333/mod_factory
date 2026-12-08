@@ -145,7 +145,7 @@ class WikiTests(unittest.TestCase):
         positive, negative = "阿澜碰上落雨就留在公交站。", "不要新增送礼玩法。"
         goals = [route(positive, "设置阿澜的雨天日程。", "Data/NPCGiftTastes"),
                  route(negative, "保留原有送礼设置。", kind="exclude")]
-        intent = {"goals": goals, "requirements": [negative], "prices": [], "preferences": []}
+        intent = {"goals": goals, "requirements": [negative], "prices": [], "preferences": [], "settings": []}
         module = MODULES["npc"]
         spec = {"name": "阿澜", "description": "观察天色。", **module.example,
                 "rain_route": [{"time": 610, "stop": "BusStop 22 5", "facing": 2}]}
@@ -213,7 +213,7 @@ class WikiTests(unittest.TestCase):
         self.install()
         quote = "给威利的柜台添一个卖一百金的商品。"
         initial = route(quote, "做一条新鱼。", "Fish data", module="fish")
-        intent = {"goals": [initial], "requirements": [], "preferences": [], "prices": []}
+        intent = {"goals": [initial], "requirements": [], "preferences": [], "prices": [], "settings": []}
         module = MODULES["item"]
         skills = [{"id": "stardew-shops", "reason": "用户要求将普通商品上架。"}]
         revise = {"goal": "g1", "decision": "rematch", "reason": "柜台商品可由物品模块直接上架。",
@@ -244,7 +244,7 @@ class WikiTests(unittest.TestCase):
         quote = "给姐妹准备一份心意。"
         goals = [route(quote, "可能是收礼，也可能是回信。", "Data/NPCGiftTastes")]
         choice = {"goal": "g1", "decision": "clarify", "citations": [], "reason": "希望姐妹收到礼物还是寄出回信？"}
-        provider = Provider({"goals": goals, "requirements": [], "preferences": [], "prices": []}, {"reviews": [choice]})
+        provider = Provider({"goals": goals, "requirements": [], "preferences": [], "prices": [], "settings": []}, {"reviews": [choice]})
         self.assertEqual(plan_project({"request": quote, "assets": {}, "retries": 0, "mod_id": "Demo.Ask"},
                                       self.cache, provider), {"question": choice["reason"]})
         self.assertEqual(len(provider.calls), 2)
@@ -301,7 +301,7 @@ class WikiTests(unittest.TestCase):
     def test_project_price_mentions_need_an_explanation(self):
         quote = "旧价150金，威利现在用一百金卖这件商品。"
         goals = [route(quote, "在威利店里卖商品。", module="item")]
-        base = {"goals": goals, "requirements": [], "preferences": []}
+        base = {"goals": goals, "requirements": [], "preferences": [], "settings": []}
         price = {"entry": "g1", "field": "shop_price", "value": 100, "evidence": "一百金卖这件商品"}
         old = {"entry": "g1", "field": "context", "value": 150, "evidence": "旧价150金", "reason": "用于说明旧价。"}
         self.assertTrue(check_intent({**base, "prices": [price]}, quote, MODULES))

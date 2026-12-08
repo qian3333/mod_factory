@@ -1,8 +1,7 @@
-import re
-
 from .content import valid_text
 from .modules import item
 from .skill_catalog import check_skill_matches
+from .setting_facts import FIELDS, MONEY_AMOUNT, check_facts, has_number, price_conflict
 
 
 # 项目需求按买价、出货价提取，三个模块用各自的字段编译。
@@ -11,7 +10,6 @@ PROJECT_PRICE_FIELDS = {
     "fish": {"sell_price": "price"},
     "shop": {"shop_price": "price"},
 }
-MONEY_AMOUNT = re.compile(r"(?<![0-9.,])([0-9]+(?:,[0-9]{3})*)\s*(?:金币|金|g(?:old)?(?![a-z]))", re.I)
 
 
 def quote_positions(request, quotes):
@@ -89,6 +87,10 @@ def check_project_prices(prices, goals, request):
                 or not evidence.strip() or evidence not in goal["quote"]):
             errors.append(f"{label} 须写出非负整数及所属目标的连续原文。")
             continue
+        if (MONEY_AMOUNT.search(evidence) and not has_number(value, evidence)
+                or field in ("shop_price", "sell_price") and price_conflict(field, value, evidence)):
+            errors.append(f"{label} 的金额或买卖方向与引句不符。请核对 {value} 的用途。")
+            continue
         if field == "context":
             if not valid_text(fact["reason"], 500):
                 errors.append(f"{label}.reason 须说明该金额的用途。")
@@ -111,9 +113,14 @@ def check_project_prices(prices, goals, request):
 
 
 def check_intent(result, request, modules, selected=None):
-    if not isinstance(result, dict) or set(result) != {"goals", "requirements", "preferences", "prices"}:
-        return ["需求拆解须包含 goals、requirements、preferences 和 prices。"]
+    required = {"goals", "requirements", "preferences", "prices"}
+    if not isinstance(result, dict) or not required <= result.keys() <= required | {"settings"}:
+        return ["需求拆解须包含 goals、requirements、preferences 和 prices。用 settings 登记设定引句。"]
     errors = check_goals(result["goals"], request, modules)
+    if not errors:
+        tracked = any(g["module"] in FIELDS and g["kind"] == "implement" for g in result["goals"])
+        if tracked or "settings" in result:
+            errors.extend(check_facts(result.get("settings"), result["goals"], len(modules) > 1))
     for field in ("requirements", "preferences"):
         values = result[field]
         if not isinstance(values, list) or not all(valid_text(value, 500) for value in values):
@@ -139,7 +146,8 @@ def check_intent(result, request, modules, selected=None):
         if field not in item.PRICE_FIELDS or type(value) is not int or not 0 <= value <= 1_000_000:
             errors.append(f"{label} 须使用 shop_price 或 sell_price。价格须为 0 至 1000000 的整数。")
             continue
-        if not isinstance(evidence, str) or not evidence.strip() or evidence not in request:
+        if (not isinstance(evidence, str) or not evidence.strip() or evidence not in request
+                or MONEY_AMOUNT.search(evidence) and not has_number(value, evidence) or price_conflict(field, value, evidence)):
             errors.append(f"{label}.evidence 须引用需求中的连续原文。")
         key = (entry if entry is not None else selected, field)
         if key in seen:

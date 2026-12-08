@@ -7,7 +7,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from .content import check_candidate
-from . import guidance
+from . import guidance, setting_sources
 from .gameplay_conditions import Target
 from .intent import PROJECT_PRICE_FIELDS, check_project_prices
 from .modules import MODULES, item, recipe
@@ -101,9 +101,13 @@ def plan_project(job, directory, provider):
     evidence["prices"] = prices
     write_json(directory / "wiki.json", evidence)
     routed = {**guidance.planning_intent(intent, evidence), "prices": prices}
+    facts = setting_sources.routed_facts(intent, evidence, prices)
+    routed["settings"] = [f for f in facts if f["field"] not in ("price", "sell_price", "shop_price")]
     audit = GameplayAudit(run, directory, evidence, MODULES, intent["requirements"], {"answers": inputs["answers"]})
+    source_report = None
 
     def issues(result):
+        nonlocal source_report
         if isinstance(result, dict) and set(result) == {"question"}:
             question = result["question"]
             return [] if isinstance(question, str) and 0 < len(question.strip()) <= 500 else ["请写明需要补充的问题。"]
@@ -122,7 +126,11 @@ def plan_project(job, directory, provider):
             assigned.update(goals)
             targets.append(Target(node.key, node.module.KEY, node.spec, goals, game_id=node.pack.get("entry_id")))
         uncovered = {g["id"] for g in evidence["goals"] if g["kind"] == "implement"} - assigned
-        return audit.validate(targets, uncovered, result.get("groups", ())) + planned_map_errors(nodes, maps)
+        errors = audit.validate(targets, uncovered, result.get("groups", ())) + planned_map_errors(nodes, maps)
+        if errors:
+            return errors
+        source_report, errors = setting_sources.build_report(targets, facts, audit.summary())
+        return errors
 
     active = [g for g in evidence["goals"] if g["decision"] in ("accept", "skill_only")]
     chosen = {g["module"]: MODULES[g["module"]] for g in active}
@@ -134,6 +142,8 @@ def plan_project(job, directory, provider):
                        "modules": {k: contract(m) for k, m in chosen.items()}}, issues, skills, evidence=evidence)
     if "question" in proposal:
         audit.awaiting_plan()
+    else:
+        write_json(directory / "setting-sources.json", source_report)
     evidence["gameplay_conditions"] = audit.summary()
     write_json(directory / "wiki.json", evidence)
     return proposal

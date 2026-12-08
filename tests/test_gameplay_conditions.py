@@ -37,7 +37,7 @@ YOUNGER = rule("npc_rain", USUAL, "小麦", mode="usual", location=None)
 LIMIT = rule("event_hearts", SCENE, None, friend="Willy", hearts=2)
 NO_GIFTS = [rule("forbid_field", GIFTS, name, field="gifts", mode="preserve") for name in ("小禾", "小麦")]
 INTENT = {"goals": [goal(WET), goal(USUAL), goal(GIFTS, kind="exclude"), goal(SCENE, "event")],
-          "requirements": [], "preferences": [], "prices": []}
+          "requirements": [], "preferences": [], "prices": [], "settings": []}
 REPLY = {"goals": [row("g1", [OLDER]), row("g2", [YOUNGER]), row("g3", NO_GIFTS), row("g4", [LIMIT])]}
 
 
@@ -116,9 +116,9 @@ class GameplayConditionTests(unittest.TestCase):
         audit = read_json(self.directory / "conditions.json")
         self.assertEqual((audit["status"], audit["attempts"]), ("extraction_failed", []))
 
-    def test_single_event_repairs_hearts_and_retains_unverified_lines(self):
-        request = SCENE + "威利先开口。"
-        note = {"quote": "威利先开口。", "reason": "发言顺序不在本次条件检查范围内。"}
+    def test_single_event_repairs_hearts_and_retains_unverified_delivery(self):
+        request = SCENE + "威利的语气随玩家上一句的情绪变化。"
+        note = {"quote": "威利的语气随玩家上一句的情绪变化。", "reason": "现有演出步骤无法核对实时变化的语气。"}
         event = task("meeting", "event", "会面", [request], friend="Willy", hearts=2)["spec"]
         provider = Provider({**INTENT, "goals": [goal(request, "event")]}, {"goals": [row("g1", [LIMIT], [note])]},
                             {"status": "ready", "event": {**event, "hearts": 4}}, {"status": "ready", "event": event})

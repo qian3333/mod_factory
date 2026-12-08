@@ -8,6 +8,10 @@ VILLAGERS = {"Abigail": "阿比盖尔", "Clint": "克林特", "Gus": "格斯", "
              **{name: name for name in ("Alex", "Caroline", "Demetrius", "Dwarf", "Elliott", "Emily", "Evelyn",
                 "George", "Haley", "Harvey", "Jas", "Jodi", "Kent", "Krobus", "Leo", "Linus", "Maru", "Pam",
                 "Sam", "Sandy", "Sebastian", "Shane", "Vincent", "Wizard")}}
+SCENE_LOCATIONS = {"BusStop": ("公交站", "巴士站", "公交车站", "巴士车站", "bus stop"),
+                   "Town": ("鹈鹕镇", "镇上", "镇中心", "小镇", "Pelican Town"),
+                   "Mountain": ("山区", "山上"), "Beach": ("海滩", "沙滩", "海边"),
+                   "Backwoods": ("边远森林", "偏远森林", "Backwoods")}
 FACING = integer(0, 3)
 ACTOR = {"identifier": True, "description": "演员别名，可用 farmer 和旧方案的 guest。"}
 MOVE = {"actor": ACTOR, "dx": integer(-20, 20), "dy": integer(-20, 20), "facing": FACING}
@@ -20,7 +24,7 @@ SCENE_FIELDS = {
     "friend": optional(enum(VILLAGERS)), "hearts": optional(integer(0, 14), "与 friend 的最低好感心数。"),
     **GATES, "cast": optional({"rows": {"alias": ACTOR, "npc": enum(VILLAGERS), "x": integer(0, 200),
                            "y": integer(0, 200), "facing": FACING}, "min_rows": 1, "max_rows": 16}),
-    "location": enum(("BusStop", "Town", "Mountain", "Beach", "Backwoods")), "x": integer(0, 200), "y": integer(0, 200),
+    "location": enum(tuple(SCENE_LOCATIONS)), "x": integer(0, 200), "y": integer(0, 200),
     "line": sentence(240), "guest": optional(enum(VILLAGERS)), "guest_x": optional(integer(0, 200)),
     "guest_y": optional(integer(0, 200)), "steps": optional(STEPS),
     "question": optional(sentence(180)), "branches": optional({"rows": {"label": sentence(60), "steps": STEPS,
@@ -33,6 +37,18 @@ RANDOM_FIELDS = {"chance": optional(integer(0, 100), "同一存档、同一剧�
                  "cooldown_days": optional(integer(1, 112), "从触发日起，多少天后可再触发。"),
                  "weather": optional(enum(("rainy", "sunny"))), "start": optional(integer(600, 2600)),
                  "end": optional(integer(600, 2600))}
+
+
+def scene_cast(plan):
+    actors = {"farmer": "farmer"}
+    if "guest" in plan:
+        actors["guest"] = plan["guest"]
+    actors.update((member["alias"], member["npc"]) for member in plan.get("cast", ()))
+    return actors
+
+
+def step_actor(step):
+    return step.get("actor", "guest" if step["kind"] == "say" else "farmer")
 
 
 def scene_errors(plan):
@@ -79,7 +95,7 @@ def scene_errors(plan):
         errors.append("剧情时段无效。")
     for steps in [plan.get("steps", []), *(b["steps"] for b in branches)]:
         for step in steps:
-            actor = step.get("actor", "guest" if step["kind"] == "say" else "farmer")
+            actor = step_actor(step)
             if actor not in speakers and (actor != "farmer" or step["kind"] == "say"):
                 errors.append(f"该步骤引用了未声明或不能发言的演员 {actor}。")
             if step["kind"] == "move" and bool(step["dx"]) == bool(step["dy"]):
@@ -94,7 +110,7 @@ def scene_errors(plan):
 def step_commands(steps, cast):
     for step in steps:
         kind = step["kind"]
-        actor = cast[step.get("actor", "guest" if kind == "say" else "farmer")]
+        actor = cast[step_actor(step)]
         if kind == "say":
             yield f'speak {actor} "{step["text"]}"'
         elif kind == "message":
@@ -129,12 +145,10 @@ def scene_patches(plan, pack):
     if "cooldown_days" in plan:
         conditions.append(f"GameStateQuery PLAYER_STAT Current {cooldown} 0 0")
     actors = f"farmer {plan['x']} {plan['y']} 2"
-    cast = {"farmer": "farmer"}
+    cast = scene_cast(plan)
     if "guest" in plan:
         actors += f" {plan['guest']} {plan['guest_x']} {plan['guest_y']} 2"
-        cast["guest"] = plan["guest"]
     for member in plan.get("cast", ()):
-        cast[member["alias"]] = member["npc"]
         actors += f" {member['npc']} {member['x']} {member['y']} {member['facing']}"
     camera = f"{plan['x']} {plan['y']}" if {"steps", "branches", "guest", "cast"} & plan.keys() else "-1000 -1000"
     commands = ["none", camera, actors]

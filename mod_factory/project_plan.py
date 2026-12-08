@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from .content import check_plan, check_text_fields, identity, plan_identity, valid_text
 from .modules import get_module, item, recipe, skin
-from .modules.npc import npc_path
+from .modules.npc import home_location, npc_path
 from .modules.story import quest_successors
 from .project_story import resolve_references, story_groups
 
@@ -293,7 +293,7 @@ def checked_assignments(plan, request, mod_id):
         if module.KEY not in COMPANIONS and any(asset_counts[a.filename] > 1 for a in getattr(module, "ASSETS", {}).values()):
             pack["asset_dir"] = f"assets/content/{key}"
         if module.KEY == "npc" and npc_count > 1:
-            home = (spec.get("home_location", "BusStop"), spec["home_x"], spec["home_y"])
+            home = (home_location(spec), spec["home_x"], spec["home_y"])
             if home in homes:
                 raise ValueError(f"{key} 与 {homes[home]} 共用 NPC 住所站位。请为每人选择独立格子。")
             homes[home] = key

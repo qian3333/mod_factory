@@ -51,11 +51,14 @@ $Project = '.\runs\carving-project'
 $Case = Get-Content -Raw -Encoding UTF8 '.\examples\playtests\project-item-recipe.json' | ConvertFrom-Json
 uv --no-cache run --offline python -X utf8 -m mod_factory project new --project $Project --mod-id Demo.Carving --request $Case.input.request --asset 'icon=.\examples\playtests\assets\four-legged-fish.png'
 uv --no-cache run --offline python -X utf8 -m mod_factory project status --project $Project
+uv --no-cache run --offline python -X utf8 -m mod_factory project status --project $Project --settings
 ```
 
 模型读取世界概述和全部模块的职责。程序先检查需求归属、依赖类型、写入条目、文件冲突和依赖环。每个任务在独立进程中运行。配方可通过 `output_id: {"from":"物品任务ID"}` 引用同包的新物品。查看单个模块的声明可运行 `python -m mod_factory modules --module recipe`。
 
-自动规划会先从玩家原话提取事件好感门槛、角色雨天日程和明确禁止的改动，再核对各任务的实际方案。运行 `project status`，按 `gameplay_conditions.record` 找到原话、预期、方案值和每次修复的记录。状态 `partial` 表示仍有需要另行核对的条件。[玩法条件检查](docs/PROJECT_WORKFLOW.md#玩法条件怎样影响派工)
+自动规划先从玩家原话提取玩法要求，再逐项检查任务方案。对于事件和节庆，程序会检查好感门槛、地点、是否只演一次、谁出场、谁开口，以及指定台词。对于村民日程，程序按日期、天气和好感选择当天的路线，再检查站点和出发或到达时刻。程序也会检查玩家明确禁止的改动。运行 `project status`，按 `gameplay_conditions.record` 找到原话、预期、方案值和每次修复的记录。状态 `partial` 表示仍有要求需要另行确认。[玩法条件检查](docs/PROJECT_WORKFLOW.md#玩法条件怎样影响派工)
+
+想知道“这个值是谁定的”，运行最后一条命令。它列出物品、鱼种和商店的买卖与获取设定，以及 NPC 的住所和日程。玩家只指定出货价为 65 金时，出货价旁会显示原话。模型另选的商店和玩家买价则各有一行“模型补全”。项目接受分工后即可查看，缺素材时也能查看。[如何读设定来源](docs/PROJECT_WORKFLOW.md#怎样查看设定来源)
 
 要生成既能在海滩钓到、又能在威利店里买到的四条腿鱼，用 `fish` 创建鱼种，用 `shop` 引用该鱼。示例提供同一份需求的模型入口和离线复现命令。[四条腿鱼组合用例](examples/playtests/README.md#四条腿鱼既能买又能钓)
 
@@ -100,6 +103,8 @@ uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.MoonShop --
 模型从原文提取明确的固定价格，并记录对应的物品和引用。程序检查方案是否符合拆解出的价格。用 `--require shop_price=180` 给单件设置硬约束。多件使用 `--require 物品键.字段=值`。可选字段为 `shop_price` 和 `sell_price`。同一物品的同一字段优先使用显式约束。
 
 程序打印运行目录及 ZIP 路径。`intent.json` 保存目标、约束、价格和 Skill 入选理由。`plan.json` 保存设计方案。`calls` 保存每次调用的提示词、Skill、模型输出和检查结果。`trace.jsonl` 保存各阶段的状态。`report.json` 保存构建结果、各阶段加载的 Skill 和产物哈希值。
+
+单模块 `create` 和 `revise` 也会打印 `setting-sources.json` 的路径，供你查看上述字段。修订时可以看到哪些值沿用前版。用 `--require` 指定的价格会显示对应命令参数。
 
 用 `--module skin` 生成金枪鱼换肤。导入的皮肤图标须为 16×16、8 位 RGB 或 RGBA 非交错 PNG。程序只接受一个 `EditImage` 补丁，坐标必须落在金枪鱼的贴图区域。 [Content Patcher 贴图示例](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide.md#actions)
 

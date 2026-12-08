@@ -10,6 +10,7 @@ PET_ASSETS = {"sprite": Asset("assets/cat.png", 128, 256), **ICON}
 DAYTIME = {"start": integer(600, 2600), "end": integer(600, 2600)}
 PRICE = integer(0, 100000)
 ITEM_ID = enum(OBJECTS)
+FISH_DEFAULTS = {"movement": "mixed", "min_size": 8, "max_size": 24, "min_level": 0}
 
 
 def texture(pack, name="Icon"):
@@ -112,16 +113,18 @@ def fish_patches(plan, pack):
     key = pack["entry_id"]
     icon = texture(pack)
     fish = object_data(key, plan["name"], plan["description"], icon, plan["price"], kind="Fish", category=-4)
-    details = "/".join((plan["name"], str(plan["difficulty"]), plan.get("movement", "mixed"),
-                        str(plan.get("min_size", 8)), str(plan.get("max_size", 24)), f"{plan['start']} {plan['end']}",
-                        plan["season"].lower(), plan["weather"], "", "1", "0.6", "0.05", str(plan.get("min_level", 0)), "false"))
+    values = FISH_DEFAULTS | plan
+    details = "/".join((plan["name"], str(plan["difficulty"]), values["movement"],
+                        str(values["min_size"]), str(values["max_size"]), f"{plan['start']} {plan['end']}",
+                        plan["season"].lower(), plan["weather"], "", "1", "0.6", "0.05", str(values["min_level"]), "false"))
     spawn = {"Id": key, "ItemId": f"(O){key}", "Season": plan["season"], "Chance": plan["chance"] / 100, "Precedence": -10}
     return [entry("Data/Objects", key, fish), entry("Data/Fish", key, details),
             entry("Data/Locations", key, spawn, plan["location"], "Fish"), load(icon, ICON["icon"].path(pack))]
 
 
 def fish_errors(plan):
-    if plan.get("min_size", 8) > plan.get("max_size", 24):
+    sizes = FISH_DEFAULTS | plan
+    if sizes["min_size"] > sizes["max_size"]:
         return ["鱼的最小长度超过最大长度。"]
     if plan["start"] == plan["end"]:
         return ["钓鱼开始时间须早于结束时间。"]

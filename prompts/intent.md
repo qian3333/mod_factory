@@ -2,7 +2,7 @@
 
 阅读 request、游戏世界概述、modules 的能力边界和 skill_catalog 的说明。先按玩家想看到的变化选择模块和 Skill。比较口语、别称、否定的作用范围和条件。修改已有模组时，结合旧方案、entry 和 allowed_fields。
 
-返回含 goals、requirements、preferences、prices 四个数组的 JSON 对象。requirements 保留硬性条件、禁止事项、素材、数值和时间。preferences 保留用户明确的偏好。单模块 item 和项目模式按以下规则填写 prices。
+返回含 goals、requirements、preferences、prices 和 settings 的 JSON 对象。这五个字段都使用数组。requirements 保留硬性条件、禁止事项、素材、数值和时间。preferences 保留用户明确的偏好。单模块 item 和项目模式按以下规则填写 prices。
 
 goals 中每个对象必须含 quote、meaning、kind、module、skills 和 query。
 
@@ -15,6 +15,14 @@ goals 中每个对象必须含 quote、meaning、kind、module、skills 和 quer
 - exclude、clarify、unsupported 的 skills 为 []，query 为空串。能定位作用域时填对应 module。适用于整个项目的排除项填 null。遇到“第一种”“照刚才说的”等省略表述，结合 answers 中的问题和回答理解。
 
 “孪生姐妹”可涉及 NPC 的亲属关系。“每逢下雨便待在家里”可涉及日程。“收到紫水晶特别高兴”可涉及礼物喜好。分别判断用户要求的行为。购买鱼形物品和钓获新鱼使用不同的模块边界。
+
+## 玩家指定的设定
+
+- 阅读每个实现目标及其上下文。用 settings 登记玩家明确指定的住所、商店和钓获条件。按 setting_fields 选择该模块的字段。每项填写 goal、field、value 和 quote。goal 使用 g1、g2 等目标编号。quote 逐字摘录该目标中同时说明设定和取值的原话。同一目标含多个对象时，用 subject 填写原文中的对象名称。
+- 玩家写“住在酒吧”时，home_location 可填 Saloon。玩家只写“雨天留在家”时，把这句话交给日程检查。住所地图和格子仍由规划阶段选择。玩家写“威利的鱼店出售”时，商店字段可填 FishShop。只写玩家卖出物品所得的金额时，登记出货价。不要据此填写上架商店或玩家买价。
+- 优先从玩家的补充回答提取已经确定的值。若引句提到了设定但取值不明，保留 goal、field、quote，省略 value。玩家未提及的字段留给规划阶段。没有此类设定时返回空数组。
+- 多个对象共用同一设定时，subject 可填 `*`。引句须明确说明“都”“每人”等共同范围。
+- 项目和单模块 item 的固定价格按下文填写 prices。单模块 fish 用 settings 的 price 登记基础出货价。单模块 shop 用该字段登记玩家买价。NPC 日期、站点、出发和到达要求交给玩法条件检查。
 
 ## 物品价格
 

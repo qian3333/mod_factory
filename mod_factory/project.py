@@ -11,9 +11,11 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from .content import FORMAT, expected_manifest, valid_mod_id
 from .guidance import for_task
+from .gameplay_conditions import Target
 from .modules import item
 from .project_plan import checked_assignments, contract
 from .runner import RunError, checked_zip_digest, json_text, read_json, sha256, write_json
+from .setting_sources import build_report, format_report
 
 
 @contextmanager
@@ -187,8 +189,24 @@ def publish(root, state, nodes):
             "checks": {"static": "passed", "game": "pending"}}
 
 
-def summary(state):
+def setting_status(root, state):
+    record = state.get("setting_sources")
+    if not record:
+        if state.get("plan") is None:
+            return {"status": "awaiting_plan", "reason": "项目尚未接受分工方案。"}
+        return {"status": "not_recorded", "reason": "该项目接受方案时未记录设定来源。"}
+    try:
+        data = (root / record["record"]).read_bytes()
+        if sha256(data) == record["sha256"]:
+            return {**json.loads(data), **record}
+    except (OSError, ValueError):
+        pass
+    return {**record, "status": "unavailable", "reason": "设定来源文件缺失或内容有变。"}
+
+
+def summary(root, state):
     return {**{k: state[k] for k in ("status", "mod_id", "revision", "planner", "tasks", "release")},
+            "setting_sources": setting_status(root, state),
             **({"wiki": state["wiki"]} if "wiki" in state else {}),
             **({"gameplay_conditions": state["gameplay_conditions"]} if "gameplay_conditions" in state else {}),
             **({"groups": state["plan"]["groups"]} if (state.get("plan") or {}).get("groups") else {}),
@@ -279,6 +297,16 @@ def execute(root, state, args, provider_factory):
             write_json(path, state)
             return
         state["plan"] = proposal
+        if supplied:
+            sources_path = root / "setting-sources.json"
+            targets = [Target(n.key, n.module.KEY, n.spec, set(), game_id=n.pack.get("entry_id")) for n in nodes]
+            sources, _ = build_report(targets, mode="supplied")
+            write_json(sources_path, sources)
+        else:
+            sources_path = root / planner["attempts"][-1]["directory"] / "setting-sources.json"
+        if sources_path.is_file():
+            state["setting_sources"] = {"record": sources_path.relative_to(root).as_posix(),
+                                        "sha256": sha256(sources_path.read_bytes())}
         state["tasks"] = {n.key: {"status": "pending", "attempts": [], "module": n.module.KEY,
                                   "goals": n.goals, **({"goal_ids": list(n.goal_ids)} if n.goal_ids else {}),
                                   "depends_on": list(n.depends), "assets": n.bindings,
@@ -373,7 +401,8 @@ def project_command(args, provider_factory, request_reader):
     root = args.project.resolve()
     path = root / "project.json"
     if args.operation == "status":
-        print(json_text(summary(read_json(path))))
+        state = read_json(path)
+        print(format_report(setting_status(root, state)) if args.settings else json_text(summary(root, state)))
         return 0
     if args.operation == "new":
         request = request_reader(args)
@@ -421,5 +450,5 @@ def project_command(args, provider_factory, request_reader):
             write_json(path, state)
         else:
             execute(root, state, args, provider_factory)
-        print(json_text(summary(state)))
+        print(json_text(summary(root, state)))
         return int(args.operation in ("new", "resume") and state["status"] != "built")

@@ -3,12 +3,14 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
+from . import scene_conditions, schedule_conditions, schedule_evidence
 from .condition_values import condition_difference
 from .content import valid_text
 from .intent import quote_positions
 from .modules import item
 from .modules.npc import TOWNS, npc_schedule
 from .modules.scenes import VILLAGERS
+from .setting_facts import PLACES, mentions
 from .project_story import GROUP_LABELS
 
 
@@ -59,6 +61,10 @@ def check_rule(rule, goal, request, fields, registered_modules):
         return ["subject 须为原文中的名称、null 或表示全模块范围的 *。"]
     if not isinstance(expected, dict):
         return ["expected 须为对象。"]
+    if (kind in ("npc_rain", "npc_schedule") and expected.get("location") in TOWNS
+            and re.search(r"在家|回家|家里|家中|\bhome\b", quote, re.I)
+            and not mentions(expected["location"], PLACES, quote)):
+        return ["原话只指定了家。将目的地填为 home，或引用明确指定地图的原话。"]
     if kind == "event_hearts" and module in SCENES and goal["kind"] == "implement":
         if (set(expected) != {"friend", "hearts"} or not valid_text(expected["friend"], 80)
                 or (expected["friend"] not in VILLAGERS and ("npc" not in fields or expected["friend"] not in request))
@@ -71,6 +77,16 @@ def check_rule(rule, goal, request, fields, registered_modules):
                    or re.search(rf"(?<![a-z]){re.escape(k)}(?![a-z])", quote, re.I)}
         if len(friends) == 1 and expected["friend"] not in friends:
             return [f"原文 {quote!r} 提到的村民与 {expected['friend']} 不符。"]
+    elif kind in scene_conditions.KINDS and module in SCENES and goal["kind"] in ("implement", "exclude"):
+        if goal["kind"] == "exclude" and not (kind == "event_repeat" and expected.get("mode") == "once"
+                or kind == "event_cast" and expected.get("mode") == "excludes"
+                or kind == "event_speech" and expected.get("mode") == "silent"):
+            return ["排除项须核对禁止的动作。无法表达的限制请保留为 unverified。"]
+        return scene_conditions.valid_rule(kind, expected, quote, request, fields)
+    elif kind == "npc_schedule" and module == "npc":
+        if goal["kind"] == "exclude" and expected.get("mode") != "avoid":
+            return ["排除某次行程时填 mode=avoid。无法表达的限制请保留原文和原因。"]
+        return schedule_conditions.valid_rule(expected, request, fields) or schedule_evidence.rule_issues(expected, quote)
     elif kind == "npc_rain" and module == "npc":
         if not {"mode", "location"} <= expected.keys() <= {"mode", "location", "unchanged_group"}:
             return ["npc_rain 须含 mode 和 location。可用 unchanged_group 表示其他组员按平日行动。"]
@@ -124,9 +140,18 @@ def covers_marker(rule, kind, marker, clause):
     if kind == "event_hearts":
         return field in ("friend", "hearts") or (rule["kind"] == kind and rule["expected"]["hearts"] == heart_value(marker))
     if kind == "npc_rain":
-        return field in ("rain_route", "routes") or rule["kind"] == kind
+        return (field in ("rain_route", "routes") or rule["kind"] == kind or
+                rule["kind"] == "npc_schedule" and rule["expected"]["when"].get("weather") in ("rain", "any"))
     if rule["module"] == "npc" and GIFT_WORDS.search(clause):
         return field == "gifts"
+    if rule["kind"] == "npc_schedule":
+        return rule["expected"]["mode"] == "avoid"
+    if rule["kind"] == "event_repeat":
+        return rule["expected"]["mode"] == "once" and bool(re.search(r"重[复播]|再次", clause))
+    if rule["kind"] == "event_cast":
+        return rule["expected"]["mode"] == "excludes"
+    if rule["kind"] == "event_speech":
+        return rule["expected"].get("mode") == "silent"
     if rule["kind"] == "npc_rain" and rule["expected"]["mode"] == "usual":
         return bool(RAIN.search(clause) or "日程" in clause)
     return rule["kind"] == "forbid_field"
@@ -138,12 +163,29 @@ def coverage_issues(goal, rules, notes):
     if goal["kind"] == "exclude" and not (rules or notes):
         return [f"{goal['id']} 的排除项需要可检查的限制，或写明无法检查的原因。"]
     markers = []
+    quoted_spans = []
     if goal["module"] in SCENES:
+        quoted_spans = [m.span() for m in scene_conditions.QUOTED.finditer(quote)]
+        excluded = [r for r in rules if r["kind"] == "forbid_module"]
+        issues = scene_conditions.coverage_issues(quote, rules, [*notes, *excluded])
+        if issues:
+            return [f"{goal['id']} {issue}" for issue in issues]
         markers.extend((m, "event_hearts") for m in HEARTS.finditer(quote))
     if goal["module"] == "npc":
-        markers.extend((m, "npc_rain") for m in RAIN.finditer(quote))
+        quoted_spans = schedule_evidence.dialogue_spans(quote)
+        schedule_rules = [r for r in rules if r["kind"] == "npc_schedule"]
+        excluded = [r for r in rules if goal["kind"] == "exclude" and (r["kind"] == "forbid_module" or
+                    r["kind"] == "forbid_field" and r["expected"]["field"] in ("routes", "daily_route", "rain_route"))]
+        issues = schedule_evidence.coverage_issues(quote, schedule_rules, [*notes, *excluded], rules)
+        if issues:
+            return [f"{goal['id']} {issue}" for issue in issues]
+        dry = [m.span() for m in schedule_evidence.DRY.finditer(quote)]
+        markers.extend((m, "npc_rain") for m in RAIN.finditer(quote)
+                       if not any(a <= m.start() and m.end() <= b for a, b in dry))
     markers.extend((m, "forbid") for m in PROHIBITION.finditer(quote))
     for marker, kind in markers:
+        if any(a <= marker.start() < b for a, b in quoted_spans):
+            continue
         quotes = [n["quote"] for n in notes]
         clause = re.split(r"[，。；！？,.!?;]", quote[marker.start():], maxsplit=1)[0]
         quotes.extend(rule["quote"] for rule in rules if covers_marker(rule, kind, marker, clause))
@@ -160,6 +202,28 @@ class Target:
     goals: set
     previous: dict | None = None
     game_id: str | None = None
+
+
+def compare_target(check, target, ids, locations):
+    kind, spec = check["kind"], target.spec
+    if kind in scene_conditions.KINDS:
+        return scene_conditions.compare(check, spec, ids)
+    if kind == "npc_schedule":
+        return schedule_conditions.compare(check["expected"], spec, locations)
+    if kind == "forbid_module":
+        return {"created": True}, "要求排除此模块，方案却创建了该任务。"
+    if kind == "event_hearts":
+        actual = {k: spec.get(k) for k in ("friend", "hearts")}
+        friend, error = scene_conditions.resolve(check["expected"]["friend"], "npc", ids)
+        if error:
+            return actual, error
+        check = {**check, "expected": {**check["expected"], "friend": friend}}
+    elif kind == "npc_rain":
+        actual = npc_schedule(spec)
+    else:
+        field = check["expected"]["field"]
+        actual = {"present": field in spec, **({field: spec[field]} if field in spec else {})}
+    return actual, condition_difference(check, spec, target.previous, locations)
 
 
 def group_checks(checks, targets, groups):
@@ -188,7 +252,8 @@ def evaluate(checks, targets, goals, uncovered, groups=(), selected=None):
     decisions = []
     by_goal = {g["id"]: g for g in goals}
     names = Counter((t.module, t.spec["name"]) for t in targets)
-    ids = {(t.module, t.spec["name"]): t.game_id for t in targets if t.game_id and names[t.module, t.spec["name"]] == 1}
+    ids = {(t.module, t.spec["name"]): t.game_id if names[t.module, t.spec["name"]] == 1 else None
+           for t in targets if t.game_id}
     locations = {name: game_id for (module, name), game_id in ids.items() if module == "map"}
     for check in group_checks(checks, targets, groups):
         goal = by_goal[check["goal"]]
@@ -219,7 +284,8 @@ def evaluate(checks, targets, goals, uncovered, groups=(), selected=None):
                 g["kind"] == "implement" and g["module"] == check["module"] and subject in g["quote"]
                 for g in goals if g["id"] not in uncovered)
             vanilla = subject in VILLAGERS or subject in VILLAGERS.values()
-            if kind.startswith("forbid_") and not positive and (kind == "forbid_module" or not named_creation or vanilla):
+            exclusion = kind.startswith("forbid_") or kind in scene_conditions.KINDS or kind == "npc_schedule"
+            if not positive and exclusion and (kind == "forbid_module" or not named_creation or vanilla):
                 decisions.append({**check, "task": None, "status": "no_target"})
             else:
                 decisions.append({**check, "task": None, "status": "failed",
@@ -230,27 +296,7 @@ def evaluate(checks, targets, goals, uncovered, groups=(), selected=None):
                               "issue": f"{label} 匹配了多个任务。请按原文区分任务的目标编号和名称。"})
             continue
         for target in matches:
-            delta = None
-            bound = check
-            if kind == "event_hearts":
-                actual = {k: target.spec.get(k) for k in ("friend", "hearts")}
-                friend = check["expected"]["friend"]
-                if friend not in VILLAGERS:
-                    game_id = ids.get(("npc", friend))
-                    if game_id is None:
-                        delta = f"好感对象 {friend!r} 缺少唯一的项目角色 ID。"
-                    else:
-                        bound = {**check, "expected": {**check["expected"], "friend": game_id}}
-            elif kind == "npc_rain":
-                actual = npc_schedule(target.spec)
-            elif kind == "forbid_field":
-                field = check["expected"]["field"]
-                actual = {"present": field in target.spec, **({field: target.spec[field]} if field in target.spec else {})}
-            else:
-                actual = {"created": True}
-                delta = "要求排除此模块，方案却创建了该任务。"
-            if delta is None:
-                delta = condition_difference(bound, target.spec, target.previous, locations)
+            actual, delta = compare_target(check, target, ids, locations)
             row = {**check, "task": target.key, "status": "failed" if delta else "passed", "actual": actual}
             if delta:
                 row["issue"] = f"{target.key}（{target.spec['name']}）{label}。{delta}"

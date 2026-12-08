@@ -10,6 +10,8 @@ from .content import check_candidate, check_plan, plan_identity, valid_mod_id
 from .icons import placeholder, render_icon
 from .intent import check_intent, merge_price_requirements
 from .modules import MODULES, item, report_module
+from .modules.scenes import SCENE_LOCATIONS
+from . import setting_facts, setting_sources
 from .provider import model_json, ProviderError, strict_json
 from .skill_catalog import describe_skills
 from .project_plan import contract
@@ -148,7 +150,8 @@ def routing_catalog(modules):
 
 def interpret(run, request, modules, context, directory, entry=None):
     catalog = routing_catalog(modules)
-    inputs = {**context, **catalog, "request": request, "module": run.module.KEY}
+    fields = {key: setting_facts.fields_for(key, len(modules) > 1) for key in modules if key in setting_facts.FIELDS}
+    inputs = {**context, **catalog, "request": request, "module": run.module.KEY, "setting_fields": fields}
     intent = run.ask("intent", inputs, lambda value: check_intent(value, request, modules, entry), catalog["skill_catalog"])
     write_json(directory / "intent.json", intent)
     return intent
@@ -253,6 +256,8 @@ class GameplayAudit:
                 inputs = {**context, "request": evidence["request"], "requirements": requirements, "goals": goals,
                           "optional_fields": fields, "registered_modules": sorted(MODULES),
                           "villagers": gameplay.VILLAGERS, "locations": gameplay.TOWNS}
+                if any(g["module"] in gameplay.SCENES for g in batch):
+                    inputs["scene_locations"] = SCENE_LOCATIONS
                 result = run.ask("gameplay-conditions", inputs,
                                  lambda r: gameplay.check_extraction(r, batch, evidence["request"], fields, MODULES))
                 for row in result["goals"]:
@@ -423,6 +428,8 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
     (run.path / "request.txt").write_text(request + "\n", encoding="utf-8")
     try:
         plan_context = {"request": request, "identity": settings, "icon_source": image_mode, **module.PLAN_CONTEXT}
+        if module is item:
+            plan_context["default_shop_id"] = item.PLAN_DEFAULT_SHOP
         if image_description is not None:
             write_json(run.path / "image-description.json", image_description)
             plan_context["image_description"] = image_description
@@ -447,6 +454,8 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
         plan_skills = list(dict.fromkeys((*module.CORE_SKILLS, *(match["id"] for match in matches))))
         report["skills"] = {"matched": matches, "plan": plan_skills}
         plan_context["intent"] = guidance.planning_intent(intent, evidence)
+        facts = setting_sources.routed_facts(intent, evidence)
+        source_report = None
         if module is item:
             requirements = merge_price_requirements(requirements, intent["prices"], entry)
             if requirements:
@@ -454,6 +463,7 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
                 plan_context["price_requirements"] = requirements
 
         def check_specification(result):
+            nonlocal source_report
             issues = check_plan(module, result, prior_plan, allowed, entry, requirements)
             if not issues and result["status"] == "ready" and module.KEY == "quest" and result[key].get("offer") == "chain":
                 return ["chain 委托须由项目中的前置任务发放。请通过 project new 创建整条任务链。"]
@@ -473,7 +483,12 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
                            for k, obj in item.entries(result[key]).items()]
             else:
                 targets = [gameplay.Target(module.KEY, module.KEY, result[key], positive, prior_plan)]
-            return audit.validate(targets, selected=entry)
+            issues = audit.validate(targets, selected=entry)
+            if issues:
+                return issues
+            prices = setting_sources.single_prices(intent["prices"], requirements, targets, entry) if module is item else []
+            source_report, issues = setting_sources.build_report(targets, [*facts, *prices], audit.summary(), item_prompt=module is item)
+            return issues
 
         question = blocking_question(evidence)
         unsupported = next((g["reason"] for g in evidence["goals"] if g["decision"] == "unsupported"), None)
@@ -494,6 +509,9 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
             report.update(status=plan["status"], message=plan["reason"])
             return report
         specification = plan[key]
+        if source_report["tasks"]:
+            write_json(run.path / "setting-sources.json", source_report)
+            report["setting_sources"] = {"status": source_report["status"], "record": "setting-sources.json"}
         settings = report["identity"] = plan_identity(module, specification, settings)
         specs = module.asset_specs(specification, settings)
         assets, sources = prepare_assets(run, request, specs, image_mode, source_images, key, image_description)
