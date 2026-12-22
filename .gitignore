@@ -1,8 +1,12 @@
 __pycache__/
 .venv/
 runs/
+hosted-data/
+hosted-backups/
 .wiki-cache/
 .intake/
+.library/
+node_modules/
 .env
 .env.*
 config.json

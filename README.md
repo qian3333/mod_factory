@@ -1,6 +1,6 @@
 # 星露工坊 · Stardew Mod Factory
 
-这是一个本地运行的非官方模组工作台。原创代码、提示词和随附示例素材使用 Apache-2.0。Wiki 正文与外部框架各自采用上游许可。[许可证](LICENSE) · [素材及第三方来源](THIRD_PARTY_NOTICES.md)
+这是一个非官方模组工作台。默认在本机运行。也可试用独立的[单机多账户工作台](docs/HOSTED.md)。原创代码、提示词和随附示例素材使用 Apache-2.0。Wiki 正文与外部框架各自采用上游许可。[许可证](LICENSE) · [素材及第三方来源](THIRD_PARTY_NOTICES.md)
 
 首次试玩可以从六个用例开始。每例附有需求、所需素材和游戏内验收步骤。 [由简到繁的六个试玩用例](examples/playtests/README.md)
 
@@ -23,18 +23,27 @@ mod-factory workbench --open
 uv --no-cache run --no-project --offline python -B -X utf8 -m mod_factory workbench --open
 ```
 
-浏览器会打开 `http://127.0.0.1:8765/`。点击「运行离线示例」可直接生成骷髅与蝙蝠地牢。该示例使用固定方案和随附素材。自定义需求须先打开「模型设置」，填写服务地址、模型名和所需的 API Key。点击「保存并测试连接」会发送一次小型模型请求。
+浏览器会打开 `http://127.0.0.1:8765/`。点击「运行离线示例」可直接生成骷髅与蝙蝠地牢。该示例使用固定方案和随附素材。制作自己的项目时，请打开「模型设置」，填写服务地址、模型名和所需的 API Key。点击「测试连接」会发送一次小型模型请求。测试不会修改配置。点击「保存配置」才会将设置写入本机。
 
-1. 输入玩法想法，或点击一张玩法示例卡。按 Enter 或点击箭头发送。纯问候会得到本地回复。描述还不完整时，工作台留在当前对话，每次追问一个影响玩法的问题。比如“想加一条鱼”还需补充特色或获取方式，“让威利每天以 100 金出售四条腿鱼”就可以开始。
-2. 工作台优先使用你上传的素材。「允许 AI 补图」默认开启。只有分工确定且缺少定尺寸 PNG 时，工作台才调用已配置的文本模型绘制像素图。关闭开关后，项目会等待上传。可匹配到已有文件时，先选择文件的用途。TMX、未定尺寸的图块、音频和运行时文件须由用户提供。
-3. 想用自己的文件时，点「上传素材」。需要示例文件时，再点「使用示例素材」。多个角色可使用 `alan_sprite`、`chao_sprite` 等别名。工作台会在对话中保留已经发送的文件。
-4. 模型判断游戏对象和可见变化都已明确后，服务端会核对两处玩家原话，随后自动建项并启动规划。到「项目记录」查看任务、补交素材或下载通过静态检查的 ZIP。游戏效果仍需试玩。
+1. 输入玩法想法，或点击一张玩法示例卡。切换示例会新建草稿。工作台将之前的输入和素材引用保存在当前浏览器。
+2. 点击「上传素材」或「素材库」。上传文件通过检查后就会进入本机素材库。需要示例文件时，点击「使用示例素材」。多个角色可使用 `alan_sprite`、`chao_sprite` 等不同的别名。
+3. 按 Enter 或点击「发送」。工作台会在本地回复问候。需求不完整时，工作台会追问影响玩法的细节。需求判断和方案规划可能调用模型并产生费用。
+4. 查看方案中的制作任务、价格、时间、地点和缺失素材。点击「对照原话与方案字段」可查看完整字段。需要修改时，点击「修改需求并重新规划」。新需求通过判断后，工作台保留已有素材并重新规划。
+5. 点击「确认并开始制作」。如果关闭「预览方案」，工作台会自动制作不超过两项任务且没有未覆盖目标的方案。其他方案仍需确认。
+6. 工作台优先使用你上传的素材。默认关闭「AI 补图」。缺图时，先选择已有素材或上传新图。也可勾选要单独补画的图片。开启自动补图后，工作台只会为缺少匹配素材的定尺寸 PNG 调用模型。TMX、未定尺寸的图块、音频和运行时文件需要自行提供。
+7. 在「我的项目」查看进度、收藏或归档项目。暂停会等当前任务结束。恢复时，工作台复用已通过检查的任务。下载 ZIP 后，请在游戏中试玩。替换素材触发重新制作时，仍可下载上次成品。
+8. 在已打包项目的「继续修改」中输入“只把四条腿鱼的买价改成 200 金”。工作台会追问缺少的信息或给出差异。核对买价、出货价和需要重做的任务。点击「确认并生成新版」后，工作台才开始制作。修订预览和部分制作任务会调用模型。
+9. 在「版本记录」中选择两个版本，点击「比较版本」。可单独下载旧版。恢复 V1 会保留 V2，并将 V1 的成品和对应试玩记录作为 V3。恢复无需调用模型。恢复前请确认是否放弃尚未发布的修改。
+
+成品对话可以同时修改已有任务的多个设置。当前保留任务分工、素材绑定和项目内的对象引用。替换图片请用「项目素材」。需要新增任务或调整模块关系时，请新建项目。每次修订后，在「本版建议复测」核对需要重新试玩的行为。[修订限制和恢复方法](docs/WORKBENCH.md#修改和恢复成品)
+
+在「模型设置」中调整新项目的用量上限。默认每个项目最多调用模型 60 次、补图 8 张，已报告的 Token 达到 500,000 后暂停下一次调用。未知用量会单独显示。可选填每百万输入和输出 Token 的单价。费用估算只覆盖有输入和输出明细的请求。已有项目请在「用量设置」中调整。
 
 判断阶段只接收本轮文字和之前的玩法问答。工作台把试图更改系统规则的消息留在草稿中，提示玩家重述玩法。角色台词可以放在引号内。已经发送的对话、待重试的文字和素材保存在项目目录的 `.intake/`。关闭浏览器后，从首页「继续草稿」恢复。[判断模块](mod_factory/intake.py) · [判断提示词](prompts/intake.md)
 
-新项目保存在 `runs/workbench/`。用 `--projects 目录` 指定其他项目目录，或用 `--port 端口` 更换监听端口。CLI 的 `project status`、`project asset` 和 `project resume` 可用于同一个项目。工作台在项目目录的 `workbench.json` 中记录补图选项和素材来源。
+新项目保存在 `runs/workbench/`。素材库位于 `runs/.library/`。用 `--projects 目录` 指定其他项目目录，或用 `--port 端口` 更换监听端口。未发送的草稿按浏览器、端口和工作区保存。清除网站数据会移除这些草稿。CLI 可以读写同一个项目。处于「待确认方案」阶段的项目须先在工作台确认。[工作台接口、浏览器测试与部署边界](docs/WORKBENCH.md)
 
-安装版在 Windows 使用 `%LOCALAPPDATA%\ModFactory` 工作区。macOS 使用 `~/Library/Application Support/ModFactory/`。Linux 使用 `$XDG_DATA_HOME/ModFactory/`，缺省为 `~/.local/share/ModFactory/`。配置、项目和 Wiki 缓存分别保存在工作区的 `config.json`、`runs/` 和 `.wiki-cache/`。在「项目记录」可打开实际目录。
+安装版在 Windows 使用 `%LOCALAPPDATA%\ModFactory` 工作区。macOS 使用 `~/Library/Application Support/ModFactory/`。Linux 使用 `$XDG_DATA_HOME/ModFactory/`，缺省为 `~/.local/share/ModFactory/`。配置、项目和 Wiki 缓存分别保存在工作区的 `config.json`、`runs/` 和 `.wiki-cache/`。在「我的项目」可打开实际目录。
 
 从已有配置、项目或缓存的源码目录启动时，程序继续使用该目录。安装版也可以打开原工作区。用 `--workspace` 指向包含 `config.json` 或 `runs` 的目录。也可以设置 `MOD_FACTORY_WORKSPACE`。以下命令中的路径需换成你的工作区。
 
@@ -42,6 +51,17 @@ uv --no-cache run --no-project --offline python -B -X utf8 -m mod_factory workbe
 mod-factory --workspace "D:\ModProjects" workbench --open
 mod-factory --workspace "D:\ModProjects" demo
 ```
+
+## 试用多账户模式
+
+安装后，在终端创建一个测试账户。保存终端显示的一次性输出，然后启动托管服务。
+
+```powershell
+mod-factory hosted account alice
+mod-factory hosted serve
+```
+
+打开 <http://127.0.0.1:8766/>，使用访问码登录。未配置托管模型时，可直接运行离线地牢示例。个人模型配置与托管服务分开。托管模式支持其中 32 个模块，另有两个模块需要在本地提供 DLL。当前只适合单机试用。[管理访问码、模型、配额与备份](docs/HOSTED.md)
 
 ## 准备
 
@@ -65,7 +85,9 @@ mod-factory --workspace "D:\ModProjects" demo
 uv --no-cache run python -X utf8 -m mod_factory probe
 ```
 
-`config.json` 以明文保存在本机，Git 会忽略此文件。工作台按服务地址保存 Key。命令行和网页使用相同的地址匹配规则。通过环境变量更换服务时，一起设置 `MOD_FACTORY_BASE_URL` 和 `MOD_FACTORY_API_KEY`。模型服务会收到需求和生成上下文。运行记录保存提示词、输入和模型回复。分享成品时，只分发项目的发布 ZIP。
+`config.json` 以明文保存在本机，Git 会忽略此文件。工作台按完整服务地址保存 Key。在环境变量中同时设置 `MOD_FACTORY_BASE_URL` 和 `MOD_FACTORY_API_KEY`。工作台会忽略没有绑定地址的环境密钥。只有命令行未配置本地地址时，才可用显式的 `--base-url` 绑定单次调用的环境密钥。删除本机保存的密钥不会清除环境变量。设置页显示当前生效的来源。
+
+模型服务会收到需求和生成上下文。运行记录保存提示词、输入和模型回复。分享成品时，只分发项目的发布 ZIP。
 
 ## 本地 Wiki 知识库
 
@@ -104,7 +126,8 @@ uv --no-cache run --offline python -X utf8 -m mod_factory project status --proje
 | 缺素材 | 按状态中的别名执行 `python -m mod_factory project asset --project $Project --asset 'icon=本地图标路径'`，然后执行 `project resume`。 |
 | 规划器提出问题 | 执行 `python -m mod_factory project answer --project $Project --text '你的回答'`，再执行 `project resume`。 |
 | 某任务失败或中断 | 修复状态中指出的问题。用实际任务 ID 执行 `python -m mod_factory project resume --project $Project --retry 任务ID`。单纯运行 `resume` 会保留耗尽的尝试。 |
-| 模型配置或服务故障 | 服务恢复且退避时间结束后，执行 `python -m mod_factory project resume --project $Project --retry '@service'`。规划输出修复次数耗尽时可用 `--retry '@plan'`。 |
+| 模型配置或服务故障 | 工作台暂停该项目的模型任务和补图。服务恢复且退避时间结束后，执行 `python -m mod_factory project resume --project $Project --retry '@service'`。需要继续补图时，请在工作台点击「恢复模型服务」。 |
+| 需要更换未发布项目的分工 | 在工作台点击「修改需求并重新规划」，或执行 `python -m mod_factory project resume --project $Project --retry '@plan'`。程序将原分工存入 `history`，保留素材和旧尝试目录，重新调用规划模型。 |
 | 已构建 | 从 `release.zip` 字段找到 ZIP。从项目目录打开该相对路径。游戏验收状态初始为 `pending`。 |
 
 完整的继续命令为 `python -m mod_factory project resume --project $Project`。若使用 uv，在命令前加 `uv --no-cache run --offline`。`--offline` 仅约束 uv，模型阶段仍连接配置的服务。服务请求超时由 `--timeout` 控制。每个任务尝试的总时限由 `--task-timeout` 控制，默认 600 秒。
@@ -126,6 +149,19 @@ uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.MoonCandy -
 ```powershell
 uv --no-cache run python -X utf8 -m mod_factory create --mod-id Demo.FourLeggedFish --request-file .\examples\four-legged-fish.txt --icon .\examples\four-legged-fish.png --require shop_price=100
 ```
+
+### 怎样核对生成结果
+
+项目详情列出已解析的对象引用、待确认的设定、模型调用和发布检查。模型调用记录只显示服务来源，不显示服务路径、认证头或提示词。部分服务不返回 Token 用量，此时页面显示「未知」。展开设定来源核对玩家原话和默认值。新发布包的 `archive_audit` 记录按任务统计的独立检查次数。静态检查通过后仍需试玩。
+
+从源码目录运行以下命令可比较不同模型。首次使用新目录。`--live` 会向配置的服务提交三个项目，可能产生费用。模型服务失败时测试停止。省略该参数只读取已生成的结果。
+
+```powershell
+uv --no-cache run --offline --no-project python -B -X utf8 tests/model_regression.py runs/model-a --live
+uv --no-cache run --offline --no-project python -B -X utf8 tests/model_regression.py runs/model-a
+```
+
+这三个用例核对鱼店与钓获物的关联、两个同价商品和骷髅的刷怪设置。测试使用 `skills-only` 和已有图标。测试结果保存在 `regression.json`。换模型时可加 `--model 模型名`，并指定其他新目录。
 
 ### 多物品与价格约束
 
@@ -189,6 +225,28 @@ patch export Data/Shops
 作者提供了适用于 `manifest.json` 和 Content Patcher `content.json` 的 JSON Schema。可用这些规则检查文件结构。FTM 的 `content.json` 使用 FTM 自己的格式。游戏内效果需要通过 SMAPI 加载、数据导出和试玩确认。 [SMAPI 校验规则](https://github.com/Pathoschild/SMAPI/blob/develop/docs/technical/web.md#using-a-schema-file-directly) · [Content Patcher 作者对验证范围的说明](https://github.com/Pathoschild/StardewMods/blob/stable/ContentPatcher/docs/author-guide/troubleshooting.md#schema-validator)
 
 ## 游戏内验收
+
+### 工作台和多模块项目
+
+将 `$Project` 设为含 `project.json` 的目录。准备好游戏、Content Patcher 和项目所需的依赖。每个附加依赖用一个 `--dependency-dir` 指定。以下示例使用只依赖 Content Patcher 的项目。
+
+```powershell
+$GameDir = 'C:\路径\Stardew Valley'
+$ContentPatcherDir = Join-Path $GameDir 'Mods\ContentPatcher'
+uv --no-cache run --no-project --offline python -B -X utf8 -m mod_factory launch --run $Project --game-dir $GameDir --content-patcher-dir $ContentPatcherDir
+```
+
+1. 记下命令打印的试玩目录。只想准备文件时，加 `--prepare-only`。
+2. 在测试存档中执行打印的 `patch export` 命令。打开试玩目录中的 `session.json`。按 `export_files` 的映射，把游戏导出文件放入同目录的 `exports`。
+3. 将 `$Session` 设为试玩目录。先运行下列命令核对导出数据。完成实际试玩后，另加 `--play passed` 或 `--play failed` 记录人工结果。
+
+```powershell
+uv --no-cache run --no-project --offline python -B -X utf8 -m mod_factory record-game --run $Project --session $Session
+```
+
+程序按发布包摘要识别版本。导出数据不符时，人工通过也不能覆盖失败结果。没有导出检查的任务会标记为 `manual_only`。这些任务需要人工验证。旧版项目缺少归档检查时，请先执行 `project resume`。
+
+### 单模块运行目录
 
 给 `launch` 提供产物目录、游戏目录和已有的 Content Patcher 安装目录。程序通过 `SMAPI_MODS_PATH` 使用独立的模组目录。启动后请选择测试存档。SMAPI 的模组目录和存档目录是独立设置。 [SMAPI 模组目录文档](https://stardewvalleywiki.com/Modding:Player_Guide/Getting_Started#Can_I_have_different_mod_groups?)
 

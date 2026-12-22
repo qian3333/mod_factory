@@ -2,8 +2,6 @@
 import json
 import sys
 import time
-from datetime import timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from .content import check_candidate
@@ -12,24 +10,12 @@ from .gameplay_conditions import Target
 from .intent import PROJECT_PRICE_FIELDS, check_project_prices
 from .modules import MODULES, item, recipe
 from .modules.world import map_asset_errors, map_planning_context, map_point_errors
-from .project_plan import checked_assignments, contract
+from .project_plan import checked_assignments, contract, needs_dll
 from .project_story import GROUP_LABELS
-from .provider import ChatProvider, ProviderError
+from .relations import identity_issues, validate_links
+from .provider import ChatProvider, ProviderError, retry_delay
 from .paths import knowledge_mode
 from .runner import GameplayAudit, Run, RunError, blocking_question, interpret, json_text, review_guidance, sha256, write_json
-
-
-def retry_delay(value):
-    if value:
-        try:
-            return max(0, int(value))
-        except ValueError:
-            try:
-                date = parsedate_to_datetime(value)
-                return max(0, date.replace(tzinfo=date.tzinfo or timezone.utc).timestamp() - time.time())
-            except (TypeError, ValueError, OverflowError):
-                pass
-    return 1
 
 
 class ProjectProvider(ChatProvider):
@@ -92,7 +78,12 @@ def plan_project(job, directory, provider):
     run = Run(directory, provider, job["retries"], Planner)
     request = job["request"]
     inputs = {"request": request, "assets": list(job["assets"]), "group_kinds": GROUP_LABELS, "answers": job.get("answers", [])}
-    intent = interpret(run, request, MODULES, inputs, directory)
+    available = MODULES
+    if job.get("account_scope"):
+        available = {k: m for k, m in MODULES.items() if not needs_dll(m)}
+        inputs["unavailable_modules"] = {k: "此模块依赖 DLL，仅本地工作台支持。请标记为未覆盖。"
+                                         for k in MODULES if k not in available}
+    intent = interpret(run, request, available, inputs, directory)
     evidence = review_guidance(directory, request, intent["goals"], run, constraints=intent["requirements"],
                                context={"answers": inputs["answers"]})
     question = blocking_question(evidence)
@@ -102,9 +93,9 @@ def plan_project(job, directory, provider):
     evidence["prices"] = prices
     write_json(directory / "wiki.json", evidence)
     routed = {**guidance.planning_intent(intent, evidence), "prices": prices}
-    facts = setting_sources.routed_facts(intent, evidence, prices)
+    facts = setting_sources.routed_facts(intent, evidence, prices, enforce=True)
     routed["settings"] = [f for f in facts if f["field"] not in ("price", "sell_price", "shop_price")]
-    audit = GameplayAudit(run, directory, evidence, MODULES, intent["requirements"], {"answers": inputs["answers"]})
+    audit = GameplayAudit(run, directory, evidence, available, intent["requirements"], {"answers": inputs["answers"]})
     source_report = None
 
     def issues(result):
@@ -116,6 +107,8 @@ def plan_project(job, directory, provider):
             nodes = checked_assignments(result, request, job["mod_id"])
         except (ValueError, KeyError, TypeError) as error:
             return [str(error)]
+        if any(node.module.KEY not in available for node in nodes):
+            return ["当前工作台不支持依赖 DLL 的模块。请将相关要求列为未覆盖。"]
         scope_errors = guidance.project_scope_issues(evidence, nodes, result["uncovered"], prices)
         if scope_errors:
             return scope_errors
@@ -127,14 +120,22 @@ def plan_project(job, directory, provider):
             assigned.update(goals)
             targets.append(Target(node.key, node.module.KEY, node.spec, goals, game_id=node.pack.get("entry_id")))
         uncovered = {g["id"] for g in evidence["goals"] if g["kind"] == "implement"} - assigned
+        links, errors = validate_links(intent.get("relations", ()), result["tasks"], nodes,
+                                      {t.key: t.goals for t in targets})
+        quotes = {t.key: [g["quote"] for g in evidence["goals"] if g["id"] in t.goals] for t in targets}
+        errors.extend(identity_issues(nodes, quotes))
+        if errors:
+            return errors
         errors = audit.validate(targets, uncovered, result.get("groups", ())) + planned_map_errors(nodes, maps)
         if errors:
             return errors
         source_report, errors = setting_sources.build_report(targets, facts, audit.summary())
+        if links and not errors:
+            evidence["relations"] = links
         return errors
 
     active = [g for g in evidence["goals"] if g["decision"] in ("accept", "skill_only")]
-    chosen = {g["module"]: MODULES[g["module"]] for g in active}
+    chosen = {g["module"]: available[g["module"]] for g in active}
     maps = planning_maps(job) if {"map", "dungeon"} & chosen.keys() else {}
     skills = dict.fromkeys(n for m in chosen.values() for n in m.CORE_SKILLS)
     skills.update((s["id"], None) for s in guidance.skill_matches(active))
@@ -214,6 +215,8 @@ def build_fragment(job, directory, provider):
     nodes = checked_assignments(job["plan"], job["request"], job["mod_id"])
     node = next(n for n in nodes if n.key == job["task"])
     module, spec, pack = node.module, node.spec, node.pack
+    if job.get("account_scope") and needs_dll(module):
+        raise ValueError("托管工作台不支持依赖 DLL 的模块。")
     skills = list(module.CORE_SKILLS)
     if module is item and spec["shop_id"]:
         skills.append("stardew-shops")
@@ -279,7 +282,11 @@ def build_fragment(job, directory, provider):
 
 def main():
     job = json.loads(sys.stdin.buffer.read())
+    if "account_scope" in job:
+        from .workbench_limits import account_scope
+        account_scope.set(job["account_scope"])
     directory = Path(job["directory"])
+    provider = None
     try:
         provider = ProjectProvider(**job["provider"]) if job.get("provider") else None
         if "task" in job:
@@ -287,13 +294,13 @@ def main():
         else:
             result = {"status": "succeeded", "plan": plan_project(job, directory, provider)}
     except ProviderError as error:
-        result = {"status": "failed", "kind": error.kind, "message": str(error)}
-        if error.kind == "temporary":
-            result["retry_at"] = time.time() + retry_delay(error.retry_after)
+        result = {"status": "failed", **error.failure()}
     except OSError as error:
         result = {"status": "failed", "kind": "storage", "message": str(error)}
     except Exception as error:
         result = {"status": "failed", "kind": type(error).__name__, "message": str(error)}
+    if provider and provider.events:
+        result["requests"] = provider.events
     sys.stdout.buffer.write(json_text(result).encode("utf-8"))
 
 

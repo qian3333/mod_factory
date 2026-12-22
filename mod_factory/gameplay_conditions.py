@@ -59,8 +59,12 @@ def check_rule(rule, goal, request, fields, registered_modules):
         return ["条件的 module 须与本目标和注册模块对应。"]
     if subject not in (None, "*") and (not valid_text(subject, 80) or subject not in request):
         return ["subject 须为原文中的名称、null 或表示全模块范围的 *。"]
+    if not isinstance(kind, str):
+        return ["kind 须为条件名称。"]
     if not isinstance(expected, dict):
         return ["expected 须为对象。"]
+    if kind in ("npc_rain", "npc_schedule") and expected.get("location") is not None and not isinstance(expected["location"], str):
+        return ["location 须为地点名称或 null。"]
     if (kind in ("npc_rain", "npc_schedule") and expected.get("location") in TOWNS
             and re.search(r"在家|回家|家里|家中|\bhome\b", quote, re.I)
             and not mentions(expected["location"], PLACES, quote)):
@@ -100,7 +104,8 @@ def check_rule(rule, goal, request, fields, registered_modules):
         elif mode not in ("custom", "usual") or place is not None:
             return ["不指定地点时请使用 custom 或 usual，并将 location 设为 null。"]
     elif kind == "forbid_field":
-        if set(expected) != {"field", "mode"} or expected["field"] not in fields[module] or expected["mode"] not in ("preserve", "absent"):
+        if (set(expected) != {"field", "mode"} or not isinstance(expected["field"], str)
+                or expected["field"] not in fields[module] or expected["mode"] not in ("preserve", "absent")):
             return ["forbid_field 须指定该模块的可选字段。mode 使用 preserve 或 absent。"]
     elif kind == "forbid_module":
         if expected or goal["kind"] != "exclude":

@@ -5,7 +5,7 @@ from .modules.item import PLAN_DEFAULT_SHOP, SHOPS
 from .modules.npc import route_key, schedule_entries
 from .schedule_conditions import days, destination, selected_key, stop_matches
 from .schedule_evidence import ARRIVE, DEPART
-from .setting_facts import FIELDS, PRICE_LABELS, effective_fields, has_number, possible_fields
+from .setting_facts import FIELDS, PRICE_LABELS, direct_value, effective_fields, has_number, possible_fields
 
 
 SOURCE_LABELS = {"request": "玩家原话", "model": "模型补全", "default": "模块默认",
@@ -53,7 +53,7 @@ def price_receipt(price):
     return {"quote": quote, **({"value": value} if has_number(value, quote) else {})}
 
 
-def routed_facts(intent, review, prices=None):
+def routed_facts(intent, review, prices=None, *, enforce=False):
     """Wiki 改选模块后，只转交新模块能表达的字段。价格沿用最终复核结果。"""
     goals = {g["id"]: g for g in review["goals"] if g["kind"] == "implement"}
     facts = []
@@ -68,9 +68,13 @@ def routed_facts(intent, review, prices=None):
             facts.append({**fact, "module": module, "field": field})
     for goal_id, goal in goals.items():
         for field, quote in possible_fields(goal["module"], goal["quote"]):
-            if not any(f["goal"] == goal_id and f["field"] == field and
-                       (f["quote"] in quote or quote in f["quote"]) for f in facts):
-                facts.append({"goal": goal_id, "module": goal["module"], "field": field, "quote": quote})
+            matched = [f for f in facts if f["goal"] == goal_id and f["field"] == field and
+                       (f["quote"] in quote or quote in f["quote"])]
+            direct = direct_value(field, quote) if enforce else {}
+            if not matched:
+                facts.append({"goal": goal_id, "module": goal["module"], "field": field, "quote": quote, **direct})
+            elif direct and len(matched) == 1 and "value" not in matched[0]:
+                matched[0].update(quote=quote, **direct)
     if prices is not None:
         for p in prices:
             if p["field"] == "context":
@@ -110,6 +114,8 @@ def apply_facts(tasks, targets, facts):
             if not owners and any(t.module == fact["module"] and fact["goal"] in t.goals for t in targets):
                 issues.append(f"{fact['goal']} 的设定 {fact['field']} 缺少对应对象 {fact.get('subject')!r}。请核对分工和名称。")
         ambiguous = len(owners) > 1 and fact.get("subject") != "*"
+        if ambiguous and "value" in fact and fact["field"] == "monster":
+            issues.append(f"{fact['goal']} 有多个刷怪或讨伐目标。请按怪物拆分目标或注明对象。")
         for target in owners:
             field = fact["field"]
             fields = tasks[target.key]["fields"]

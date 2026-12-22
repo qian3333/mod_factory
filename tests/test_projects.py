@@ -358,6 +358,116 @@ class ProjectTests(unittest.TestCase):
         self.request = (FIXTURE.parent / "requests/07-fish-shop.txt").read_text(encoding="utf-8").strip()
         self.plan = read_json(FIXTURE.parent / "project-fish-shop.plan.json")
 
+    def test_wrong_vanilla_item_rejected_before_dispatch_then_repaired(self):
+        self.load_fish_case()
+        self.request = "威利以100金出售可钓、出货价40金的四条腿鱼。"
+        for i, step in enumerate(self.plan["tasks"], 1):
+            step.update(goals=[self.request], goal_ids=[f"g{i}"])
+        wrong = copy.deepcopy(self.plan)
+        wrong["tasks"][1]["spec"]["item_id"] = "388"
+        self.server.replies.extend([project_intent(self.plan), wrong, self.plan])
+        state = self.new("--retries", 1)
+        self.assertIn("purple_fish", str(json.loads(self.server.calls[2]["messages"][1]["content"])["issues"]))
+        self.assertEqual(state["tasks"]["willy_stock"]["depends_on"], ["purple_fish"])
+        self.assertEqual(state["release"]["archive_audit"]["status"], "passed")
+        log = state["planner"]["attempts"][0]["requests"]
+        self.assertEqual([e["stage"] for e in log], ["intent", "project-plan", "project-plan"])
+        self.assertEqual(log[1]["status"], "validation_failed")
+
+    def test_typed_relation_survives_neutral_wording_and_replanning(self):
+        self.load_fish_case()
+        a, b = "新增潮鱼。", "给威利新增商品。"
+        self.request = a + b
+        fish, stock = self.plan["tasks"]
+        fish["goals"], stock["goals"] = [a], [b]
+        fish["spec"]["name"] = "潮鱼"
+        intent = project_intent(self.plan)
+        intent["relations"] = [{"consumer": "g2", "field": "item_id", "producer": "g1", "quote": b}]
+        wrong = copy.deepcopy(self.plan)
+        wrong["tasks"][1]["spec"]["item_id"] = "388"
+        self.server.replies.extend([intent, wrong, self.plan])
+        state = self.new("--retries", 1, with_icon=False, expected=1)
+        self.assertEqual(state["requirements"]["relations"][0]["source"], "purple_fish")
+        self.assertIn("willy_stock.item_id", str(json.loads(self.server.calls[2]["messages"][1]["content"])["issues"]))
+        self.server.replies.extend([intent, self.plan])
+        again = self.invoke("resume", *self.api, "--retry", "@plan", expected=1)
+        self.assertEqual(again["revision"], 2)
+        self.assertEqual(read_json(self.root / "history/project-r1.json")["plan"], state["plan"])
+        self.invoke("asset", "--asset", f"icon={self.icon}")
+        self.assertEqual(self.invoke("resume", *self.api)["status"], "built")
+
+    def test_repeated_amount_requires_separate_receipts_and_both_prices(self):
+        q1 = "威利的鱼店出售木材，买价100金。"
+        q2 = "威利的鱼店出售石头，买价100金。"
+        self.request = q1 + q2
+        def stock(key, item_id, quote):
+            return task(key, "shop", {"name": key, "description": key, "item_id": item_id, "price": 100,
+                                      "shop": "FishShop", "stock": None, "day": None}, quote)
+        self.plan = {"tasks": [stock("wood", "388", q1), stock("stone", "390", q2)], "uncovered": []}
+        intent = project_intent(self.plan)
+        for p in intent["prices"]:
+            p["evidence"] = "买价100金"
+        wrong = copy.deepcopy(self.plan)
+        wrong["tasks"][1]["spec"]["price"] = 999
+        self.server.replies.extend([{**intent, "prices": intent["prices"][:1]}, intent, wrong, self.plan])
+        state = self.new("--retries", 1, with_icon=False)
+        self.assertIn("g2", str(json.loads(self.server.calls[1]["messages"][1]["content"])["issues"]))
+        self.assertIn("stone", str(json.loads(self.server.calls[3]["messages"][1]["content"])["issues"]))
+        with ZipFile(self.root / state["release"]["zip"]) as z:
+            changes = json.loads(z.read(f"[CP] {MOD}/content.json"))["Changes"]
+            self.assertEqual([next(iter(p["Entries"].values()))["Price"] for p in changes], [100, 100])
+
+    def test_missing_monster_cannot_silently_use_legacy_default(self):
+        self.request = "在边远森林 13,9 刷一只骷髅，生命值45。"
+        spec = {"name": "森林骷髅", "description": "守卫森林。", **MODULES["enemy"].example}
+        self.plan = {"tasks": [task("foe", "enemy", spec, self.request)], "uncovered": []}
+        wrong = copy.deepcopy(self.plan)
+        spec["monster"] = "Skeleton"
+        self.server.replies.extend([project_intent(self.plan), wrong, self.plan])
+        state = self.new("--retries", 1, with_icon=False)
+        self.assertIn("Skeleton", str(json.loads(self.server.calls[2]["messages"][1]["content"])["issues"]))
+        self.assertEqual(setting_status(self.root, state)["tasks"]["foe"]["fields"]["monster"]["source"], "request")
+        with ZipFile(self.root / state["release"]["zip"]) as z:
+            ftm = json.loads(z.read(f"[FTM] {MOD}/content.json"))
+            self.assertEqual(ftm["Monster_Spawn_Settings"]["Areas"][0]["MonsterTypes"][0]["MonsterName"], "skeleton")
+
+    def test_alias_mismatch_rejected_for_both_slots_before_acceptance(self):
+        self.request = "新增村民阿澜。"
+        spec = {"name": "阿澜", "description": "新来的村民。", **MODULES["npc"].example}
+        bad = task("alan", "npc", spec, self.request, sprite="face", portrait="face")
+        self.plan = {"tasks": [bad], "uncovered": []}
+        with self.assertRaisesRegex(ValueError, r"alan\..*alan\."):
+            checked_assignments(self.plan, self.request, MOD)
+        state = self.new(from_file=True, with_icon=False, expected=1)
+        self.assertIsNone(state["plan"])
+        self.assertEqual(state["planner"]["kind"], "preflight")
+        self.assertFalse(self.server.calls)
+
+    def test_final_zip_rejects_faulty_compiler_even_when_fragment_check_agrees(self):
+        self.load_fish_case()
+        from mod_factory import project
+        original = project.checked_zip_digest
+
+        def corrupt_zip(path):
+            with ZipFile(path) as archive:
+                files = {n: archive.read(n) for n in archive.namelist()}
+            filename = f"[CP] {MOD}/content.json"
+            cp = json.loads(files[filename])
+            shop = next(p for p in cp["Changes"] if p["Target"] == "Data/Shops")
+            next(iter(shop["Entries"].values()))["ItemId"] = "(O)388"
+            files[filename] = json.dumps(cp).encode()
+            with ZipFile(path, "w") as archive:
+                for name, content in files.items():
+                    archive.writestr(name, content)
+            return original(path)
+
+        with patch.object(project, "checked_zip_digest", side_effect=corrupt_zip):
+            state = self.new(from_file=True, expected=1)
+        self.assertEqual(state["status"], "publish_failed")
+        self.assertIn("商品 ID", state["publish_error"])
+        self.assertFalse(list((self.root / "releases").iterdir()))
+        self.assertEqual(self.invoke("resume")["status"], "built")
+
     def test_shared_sentence_binds_fish_and_shop_prices_through_release(self):
         self.load_fish_case()
         self.request = "威利以100金出售可钓、出货价40金的四条腿鱼。"
@@ -398,6 +508,49 @@ class ProjectTests(unittest.TestCase):
         prices = {p["Target"]: next(iter(p["Entries"].values()))["Price"]
                   for p in changes if p["Target"] in ("Data/Shops", "Data/Objects")}
         self.assertEqual(prices, {"Data/Shops": 100, "Data/Objects": 40})
+
+    def test_project_game_session_checks_exported_identity_and_release_hash(self):
+        from mod_factory import game
+        from mod_factory.runner import RunError
+        self.load_fish_case()
+        state = self.new(from_file=True)
+        fake = self.root.parent / "game"
+        patcher = fake / "Patcher"
+        patcher.mkdir(parents=True)
+        (fake / "StardewModdingAPI.exe").touch()
+        (patcher / "ContentPatcher.dll").touch()
+        write_json(patcher / "manifest.json", {"UniqueID": "Pathoschild.ContentPatcher", "Version": FORMAT})
+        session, _ = game.stage_test(self.root, fake, patcher)
+        info = read_json(session / "session.json")
+        self.assertEqual(info["zip_sha256"], state["release"]["sha256"])
+        cp = read_json(session / "Mods" / f"[CP] {MOD}" / "content.json")
+        tables = {}
+        for p in cp["Changes"]:
+            if p["Action"] != "EditData":
+                continue
+            table = tables.setdefault(p["Target"], {})
+            if "TargetField" in p:
+                owner, field = p["TargetField"]
+                table[owner] = {field: list(p["Entries"].values())}
+            else:
+                table.update(p["Entries"])
+        for target, name in info["export_files"].items():
+            write_json(session / "exports" / name, tables[target])
+        args = SimpleNamespace(session=session, play=None, note="离线模拟导出")
+        _, evidence, _, _ = game.record_test(self.root, args)
+        self.assertEqual(evidence["game_data"], "passed")
+        release = read_json(self.root / "project.json")["release"]
+        self.assertEqual(release["game_report_sha256"], game.sha256((self.root / release["game_report"]).read_bytes()))
+        self.assertEqual(read_json(self.root / "project.json")["release"]["checks"]["game"], "pending")
+        tables["Data/Shops"]["FishShop"]["Items"][0]["ItemId"] = "(O)388"
+        write_json(session / "exports" / info["export_files"]["Data/Shops"], tables["Data/Shops"])
+        args.play = "passed"
+        _, evidence, _, _ = game.record_test(self.root, args)
+        self.assertEqual(evidence["tasks"]["willy_stock"], "failed")
+        self.assertEqual(read_json(self.root / "project.json")["release"]["checks"]["game"], "failed")
+        write_json(session / "session.json", {**info, "zip_sha256": "0" * 64})
+        with self.assertRaisesRegex(RunError, "版本"):
+            game.record_test(self.root, args)
 
     def test_shared_sentence_keeps_an_unsupported_goal_out_of_the_release(self):
         self.request = "给潘妮写一句问候并让她在玩家回应后自由发挥。"

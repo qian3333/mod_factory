@@ -1,5 +1,6 @@
 from .content import valid_text
 from .modules import item
+from .relations import check_relations
 from .skill_catalog import check_skill_matches
 from .setting_facts import FIELDS, MONEY_AMOUNT, check_facts, has_number, price_conflict
 
@@ -63,10 +64,51 @@ def check_goals(goals, request, modules):
     return errors
 
 
+def amount_issues(request, scopes, receipts):
+    """同一处金额可用于多个目标。每条凭据最多解释一处金额。"""
+    amounts = [m for m in MONEY_AMOUNT.finditer(request)
+               if any(m.start(1) in positions for positions in scopes.values())]
+    choices = []
+    for m in amounts:
+        amount = m[1].replace(",", "").lstrip("0") or "0"
+        digits = {i for i in range(*m.span(1)) if request[i].isdigit()}
+        choices.append([i for i, (value, positions) in enumerate(receipts)
+                        if str(value) == amount and digits <= positions])
+
+    # 优先分配范围较窄的引句。必要时沿增广路径重新分配，避免依赖模型输出顺序。
+    assigned = {}
+    errors = []
+    for start in sorted(range(len(amounts)), key=lambda i: len(choices[i])):
+        queue, parent = [start], {start: None}
+        for pos in queue:
+            for receipt in choices[pos]:
+                if receipt not in assigned:
+                    while True:
+                        assigned[receipt] = pos
+                        if parent[pos] is None:
+                            break
+                        pos, receipt = parent[pos]
+                    break
+                other = assigned[receipt]
+                if other not in parent:
+                    parent[other] = pos, receipt
+                    queue.append(other)
+            else:
+                continue
+            break
+        else:
+            match = amounts[start]
+            owners = [g for g, positions in scopes.items() if match.start(1) in positions]
+            errors.append(f"prices 遗漏原文金额 {match[0]!r}（第 {match.start()+1} 字，目标 {', '.join(owners)}）。"
+                          "请逐项指定目标、价格用途及引句。")
+    return errors
+
+
 def check_project_prices(prices, goals, request):
     eligible = {f"g{i}": g for i, g in enumerate(goals, 1)
                 if g["kind"] == "implement" and g["module"] in PROJECT_PRICE_FIELDS}
-    covered = {}
+    scopes = {key: quote_positions(request, [goal["quote"]]) for key, goal in eligible.items()}
+    receipts = []
     fixed = set()
     errors = []
     for i, fact in enumerate(prices):
@@ -100,21 +142,22 @@ def check_project_prices(prices, goals, request):
             errors.append(f"{goal_id} 的 {field} 重复。请合并相同价格，或为不同商品分开目标。")
         else:
             fixed.add((goal_id, field))
-        covered.setdefault(str(value), set()).update(quote_positions(request, [evidence]))
+        receipts.append((value, scopes[goal_id] & quote_positions(request, [evidence])))
 
     # 只检查显式金额是否遗漏。买价、出货价、旧价或预算均由模型按上下文判断。
-    scope = quote_positions(request, [g["quote"] for g in eligible.values()])
-    for match in MONEY_AMOUNT.finditer(request):
-        amount = match[1].replace(",", "").lstrip("0") or "0"
-        digits = {i for i in range(*match.span(1)) if request[i].isdigit()}
-        if not digits.isdisjoint(scope) and not digits.issubset(covered.get(amount, ())):
-            errors.append(f"prices 遗漏原文金额 {match[0]!r}。请指定目标、价格用途及引句。")
-    return errors
+    # 同一引句可同时描述商品和商店。只要求同类商品分别提交价格凭据。
+    for key, goal in eligible.items():
+        if any(p[0] == key for p in fixed) or not MONEY_AMOUNT.search(goal["quote"]):
+            continue
+        if any(eligible[other]["module"] == goal["module"] and eligible[other]["quote"] == goal["quote"]
+               for other, _ in fixed):
+            errors.append(f"{key} 与其他商品共用金额引句。请分别登记价格或拆分原话。")
+    return errors + amount_issues(request, scopes, receipts)
 
 
 def check_intent(result, request, modules, selected=None):
     required = {"goals", "requirements", "preferences", "prices"}
-    if not isinstance(result, dict) or not required <= result.keys() <= required | {"settings"}:
+    if not isinstance(result, dict) or not required <= result.keys() <= required | {"settings", "relations"}:
         return ["需求拆解须包含 goals、requirements、preferences 和 prices。用 settings 登记设定引句。"]
     errors = check_goals(result["goals"], request, modules)
     if not errors:
@@ -130,7 +173,10 @@ def check_intent(result, request, modules, selected=None):
     if not isinstance(prices, list):
         return errors + ["prices 须为数组。"]
     if len(modules) > 1:
-        return errors or check_project_prices(prices, result["goals"], request)
+        return (errors or check_relations(result.get("relations", []), result["goals"], request)
+                or check_project_prices(prices, result["goals"], request))
+    if result.get("relations", []) != []:
+        return errors + ["单模块入口的 relations 须为空数组。"]
     if set(modules) != {"item"} and prices:
         return errors + ["该单模块入口的 prices 须为空数组。"]
     seen = set()
@@ -143,7 +189,7 @@ def check_intent(result, request, modules, selected=None):
         if entry is not None and (not item.valid_key(entry) or selected is not None and entry != selected):
             errors.append(f"{label}.entry 须为 null 或有效的目标物品键。")
             continue
-        if field not in item.PRICE_FIELDS or type(value) is not int or not 0 <= value <= 1_000_000:
+        if not isinstance(field, str) or field not in item.PRICE_FIELDS or type(value) is not int or not 0 <= value <= 1_000_000:
             errors.append(f"{label} 须使用 shop_price 或 sell_price。价格须为 0 至 1000000 的整数。")
             continue
         if (not isinstance(evidence, str) or not evidence.strip() or evidence not in request

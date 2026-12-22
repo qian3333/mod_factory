@@ -210,7 +210,7 @@ def check_patches(changes, plan, pack):
     return errors
 
 
-def check_exports(exports, plan, pack, assets):
+def check_exports(exports, plan, pack, assets, *, separate_listings=()):
     objects = strict_json(exports["objects"].decode("utf-8-sig"))
     shops = strict_json(exports["shops"].decode("utf-8-sig"))
     if not isinstance(objects, dict) or not isinstance(shops, dict):
@@ -221,7 +221,8 @@ def check_exports(exports, plan, pack, assets):
         stock = shop.get("Items") if isinstance(shop, dict) else None
         if isinstance(stock, list):
             for row in stock:
-                if isinstance(row, dict) and isinstance(row.get("ItemId"), str):
+                if (isinstance(row, dict) and isinstance(row.get("ItemId"), str)
+                        and row.get("Id") not in separate_listings):
                     listing.setdefault(row["ItemId"], []).append((shop_id, row))
     for spec in asset_specs(plan, pack).values():
         obj, item_id = spec["subject"], spec["item_id"]

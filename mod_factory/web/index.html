@@ -7,7 +7,7 @@
   <title>星露工坊 · 模组工作台</title>
   <link rel="icon" href="/media/four-legged-fish.png">
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">跳到主要内容</a>
@@ -20,18 +20,21 @@
     <button id="new-project" class="new-project"><i data-icon="plus"></i>新建项目<kbd>Ctrl K</kbd></button>
     <nav aria-label="工作空间">
       <a href="#home" data-nav="home"><i data-icon="desk"></i>创作工作台</a>
-      <a href="#projects" data-nav="projects"><i data-icon="history"></i>项目记录</a>
-      <a href="#modules" data-nav="modules"><i data-icon="grid"></i>模块目录</a>
+      <a href="#projects" data-nav="projects"><i data-icon="history"></i>我的项目</a>
+      <a href="#library" data-nav="library"><i data-icon="image"></i>素材库</a>
+      <a href="#modules" data-nav="modules"><i data-icon="grid"></i>玩法目录</a>
     </nav>
     <div class="recent-head"><span>最近项目</span><a href="#projects" aria-label="查看全部项目"><i data-icon="more"></i></a></div>
     <div id="recent"></div>
     <button id="settings-button" class="rail-foot"><i data-icon="sliders"></i><span>模型设置<small id="model-state">读取配置中</small></span><i data-icon="chevron"></i></button>
+    <button id="account-button" class="rail-foot" hidden><i data-icon="leaf"></i><span><strong id="account-name"></strong><small>账户与用量</small></span><i data-icon="chevron"></i></button>
   </aside>
   <div id="workspace">
     <header class="topbar">
       <button id="menu" class="icon-button mobile" aria-label="展开侧栏" aria-controls="rail" aria-expanded="false"><i data-icon="menu"></i></button>
       <div class="crumb"><i data-icon="folder"></i><span>工作空间</span><em>/</em><strong id="crumb">创作工作台</strong></div>
-      <button id="guide-button" class="guide"><i data-icon="book"></i><span>使用指南</span></button>
+      <div class="tools"><button id="theme" class="guide">深色模式</button>
+        <button id="guide-button" class="guide"><i data-icon="book"></i><span>使用指南</span></button></div>
     </header>
     <main id="main" tabindex="-1">
       <p id="page-error" class="alert" role="alert" hidden></p>
@@ -40,7 +43,7 @@
         Ultra-wide panorama, original hand-crafted 16-bit pixel art landscape for a cozy farming mod workbench. Spring farm in an emerald valley, mint-blue sky with a few squared ivory cumulus clouds, layered blue-green mountains, distant spruce forest, a little warm timber cottage with terracotta roof on the right, checkerboard crops and a pale winding path beside a small turquoise stream. Crisp deliberately placed square pixels at a low native resolution, strong visible sprite-art clusters, warm sunlight, harmonious muted sage, teal and ochre palette. Landscape only. Keep the farmhouse and the most interesting shapes in the right half and vertically centered, left half quiet open sky and distant meadows. Entire scene composed to crop as a 4:1 horizontal banner. No lettering, text, people, logos, border or UI.
         -->
         <div class="hero">
-          <div class="hero-text"><h1>想给星露谷<br>加点什么？</h1><p>从一个玩法想法，开始制作你的模组。</p></div>
+          <div class="hero-text"><span class="eyebrow"><i data-icon="leaf"></i> 星露谷物语 · 模组创作</span><h1>今天，想给星露谷<br>加点什么？</h1></div>
         </div>
         <section id="intake-chat" class="intake-chat" aria-label="需求对话" role="log" aria-live="polite" hidden></section>
         <form class="composer" id="compose">
@@ -48,27 +51,49 @@
           <textarea id="request" maxlength="6000" rows="2" placeholder="描述你想做的模组，比如让威利卖一条长着四条腿的紫色鱼……"></textarea>
           <div id="attachments"></div>
           <div class="composer-tools"><div class="asset-actions"><button id="upload" class="attach" type="button"><i data-icon="clip"></i>上传素材</button>
+            <button id="pick-library" class="attach" type="button"><i data-icon="image"></i>素材库</button>
             <button id="use-sample" class="text-link" type="button" hidden>使用示例素材</button></div>
-            <button class="send" title="发送需求" aria-label="发送需求" type="submit"><i data-icon="up"></i></button></div>
-          <p class="intake-hint" id="intake-hint" role="status">先聊清玩法，需求明确后自动开始制作。</p>
+            <button class="send" title="发送需求" aria-label="发送需求" type="submit"><span>发送</span><i data-icon="up"></i></button></div>
+          <p class="intake-hint" id="intake-hint" role="status">先聊清玩法，确认方案后开始制作。</p>
           <div class="policy"><span><i data-icon="image"></i><strong>优先使用你上传的素材。</strong><span id="policy-text">缺少定尺寸 PNG 时，才调用模型补画。</span></span>
-            <label class="toggle"><input type="checkbox" id="auto" checked><span class="switch"></span>允许 AI 补图</label></div>
+            <div class="tools"><label class="toggle"><input type="checkbox" id="review" checked><span class="switch"></span>预览方案</label>
+            <label class="toggle"><input type="checkbox" id="auto"><span class="switch"></span>AI 补图</label></div></div>
           <div id="compose-error" class="form-error" role="alert" hidden></div>
         </form>
         <input id="upload-input" type="file" multiple accept=".png,.tmx,.ogg,.dll" hidden>
+        <div class="setup" id="setup" hidden><i data-icon="sliders"></i><span id="setup-note">先配置模型，或用离线示例体验制作流程。</span><button class="text-link" id="setup-model">配置模型</button></div>
         <section class="inspiration" id="draft-section" hidden><h2>继续草稿</h2><div id="draft-list"></div></section>
         <section class="inspiration" aria-labelledby="inspire-title">
           <div class="section-heading"><div><h2 id="inspire-title">玩法灵感</h2><p>选一个例子，改成自己的玩法。</p></div><a class="text-link" href="#modules">浏览模块<i data-icon="right"></i></a></div>
           <div class="examples" id="examples"></div>
-          <button id="offline-demo" class="text-link" type="button">运行离线示例 · 骷髅与蝙蝠地牢</button>
+          <button id="offline-demo" class="text-link" type="button"><i data-icon="leaf"></i>运行离线示例 · 骷髅与蝙蝠地牢</button>
         </section>
       </section>
-      <section id="projects" class="view" hidden><div class="section-heading"><div><h1>项目记录</h1><p id="project-directory"></p></div><button id="open-directory" class="secondary">打开项目文件夹</button></div><div id="project-list"></div></section>
-      <section id="modules" class="view" hidden><div class="section-heading"><div><h1>模块目录</h1><p id="module-count"></p></div></div>
+      <section id="projects" class="view" hidden>
+        <div class="section-heading"><div><h1>我的项目</h1><p id="project-directory"></p></div><button id="open-directory" class="secondary">打开项目文件夹</button></div>
+        <div class="filters"><label class="search"><i data-icon="search"></i><input id="project-query" type="search" aria-label="搜索项目" placeholder="搜索项目或模组 ID"></label>
+          <select id="project-filter" aria-label="筛选项目"><option value="all">全部项目</option><option value="attention">待处理</option><option value="built">可下载</option><option value="favorite">已收藏</option><option value="archived">已归档</option></select></div>
+        <div id="project-list"></div>
+      </section>
+      <section id="library" class="view" hidden>
+        <div class="section-heading"><div><h1>素材库</h1><p id="library-note">素材保存在本机工作区。同一份文件只收录一次，可用于多个项目。</p></div>
+          <button id="library-upload" class="primary">上传素材</button></div>
+        <label class="search"><i data-icon="search"></i><input id="library-query" type="search" placeholder="搜索名称、别名或尺寸" aria-label="搜索素材"></label>
+        <div class="gallery" id="library-list"></div>
+      </section>
+      <section id="modules" class="view" hidden><div class="section-heading"><div><h1>玩法目录</h1><p id="module-count"></p></div></div>
         <label class="search"><i data-icon="search"></i><input id="module-query" type="search" placeholder="搜索名称、玩法或模块 ID" aria-label="搜索模块"></label><div id="module-list"></div></section>
       <section id="project" class="view" hidden><div id="detail"></div></section>
     </main>
   </div>
+  <dialog id="account" aria-labelledby="account-title">
+    <div class="dialog-head"><h2 id="account-title">账户与用量</h2><button class="icon-button close" aria-label="关闭"><i data-icon="x"></i></button></div>
+    <p id="account-info"></p>
+    <div id="account-usage"></div>
+    <p>每日额度按 UTC 零点更新。存储按工作区实际占用计算。Token 只统计模型服务报告的用量。</p>
+    <p id="account-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button class="secondary" id="logout">退出登录</button><button class="primary close">关闭</button></div>
+  </dialog>
   <dialog id="settings" aria-labelledby="settings-title"><form id="settings-form">
     <div class="dialog-head"><h2 id="settings-title">模型设置</h2><button type="button" class="icon-button close" aria-label="关闭"><i data-icon="x"></i></button></div>
     <p>项目和密钥保存在本机。制作时，工作台会向所选服务发送需求和规划上下文。远程模型可能按用量收费。</p>
@@ -79,13 +104,29 @@
     <label><input type="checkbox" id="clear-key">清除该地址已保存的密钥</label>
     <p class="hint" id="active-endpoint"></p><p class="hint" id="probe-result" role="status"></p>
     <p id="settings-error" class="form-error" role="alert" hidden></p>
-    <div class="dialog-actions"><button id="test-model" class="secondary" type="submit">保存并测试连接</button><button class="primary" type="submit">保存配置</button></div>
+    <p>测试连接只发送探测请求，可能产生费用。点击「保存配置」后才会启用新设置。</p>
+    <details><summary>新项目用量上限</summary><div id="defaults"></div>
+      <p>上限保存在当前浏览器。Token 按模型返回的用量累计。工作台在下一次调用前检查上限。</p></details>
+    <div class="dialog-actions"><button id="test-model" class="secondary" type="submit">测试连接</button><button id="save-model" class="primary" type="submit">保存配置</button></div>
+  </form></dialog>
+  <dialog id="picker" aria-labelledby="picker-title"><div class="dialog-head"><h2 id="picker-title">从素材库选择</h2><button class="icon-button close" aria-label="关闭"><i data-icon="x"></i></button></div>
+    <p id="picker-tip"></p><div class="gallery" id="choices"></div></dialog>
+  <dialog id="comparison" aria-labelledby="comparison-title">
+    <div class="dialog-head"><h2 id="comparison-title">比较版本</h2><button class="icon-button close" aria-label="关闭"><i data-icon="x"></i></button></div>
+    <div id="comparison-body"></div>
+    <div class="dialog-actions"><button class="primary close">关闭对比</button></div>
+  </dialog>
+  <dialog id="decision" aria-labelledby="decision-title"><form method="dialog">
+    <h2 id="decision-title"></h2><p id="decision-note" class="keep-lines"></p>
+    <div id="decision-body"></div><div class="dialog-actions"><button class="secondary" value="cancel" formnovalidate autofocus>取消</button><button class="primary" id="accept" value="accept">确认</button></div>
   </form></dialog>
   <dialog id="guide" aria-labelledby="guide-title"><div class="dialog-head"><h2 id="guide-title">使用指南</h2><button class="icon-button close" aria-label="关闭"><i data-icon="x"></i></button></div>
-    <h3>先聊清玩法</h3><p>先说想改什么，再说玩家会看到什么变化。工作台每轮追问一个关键细节。需求明确后自动创建项目。请把角色台词放在引号里。工作台会提示你重写试图更改系统规则的消息。</p>
-    <h3>提交素材</h3><p>点「上传素材」添加 PNG、TMX、OGG 或 DLL。每份文件都有一个素材别名，模型会据此分配给角色、物品或地图。需求对话会保留已提交的素材。</p>
+    <h3>先聊清玩法</h3><p>先说想改什么，再说玩家会看到什么变化。工作台每轮追问一个关键细节。需求明确后创建项目并规划。请把角色台词放在引号里。工作台会提示你重写试图更改系统规则的消息。</p>
+    <h3>确认方案</h3><p>需求判断和规划会调用模型。确认前可补充素材、修改需求并重新规划。关闭预览后，只有不超过两项任务且覆盖全部目标的方案才会自动制作。</p>
+    <h3>提交素材</h3><p id="upload-guide">点「上传素材」添加 PNG、TMX、OGG 或 DLL。文件通过检查后保存在本机素材库。每份文件都有一个素材别名，模型会据此分配给角色、物品或地图。未发送的内容保存在当前浏览器，请勿在公用设备上填写私密资料。</p>
     <h3>缺图时才补画</h3><p>工作台优先使用你上传的素材。开启「允许 AI 补图」后，工作台才会调用已配置的模型，为缺少的定尺寸 PNG 补图。关闭后，项目会等你上传。地图文件、未定尺寸的图块、音频和运行时文件需要你提供。</p>
     <h3>继续制作</h3><p>在项目中回答问题、查看素材来源或替换图片。所有任务通过静态检查后即可下载 ZIP。在游戏中安装并试玩可确认实际效果。</p>
+    <h3>修改成品</h3><p>在「继续修改」里描述要改的设置。先核对差异和需要重新制作的任务，再确认生成新版。可在「版本记录」比较、下载或恢复旧版。恢复会新增一个版本，并保留之后的成品。</p>
     <div class="dialog-actions"><button class="primary close">知道了</button></div>
   </dialog>
   <div id="notice" role="status" hidden></div>

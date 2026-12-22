@@ -9,12 +9,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from . import project_versions
 from .content import FORMAT, expected_manifest, valid_mod_id
 from .guidance import for_task
 from .gameplay_conditions import Target
-from .modules import item
+from .modules import MODULES, item
+from .modules.defined import Asset
 from .modules.runtime_content import merge_ftm_bundle
 from .project_plan import checked_assignments, contract
+from .relations import identity_issues, resolved_links
+from .release_checks import verify_archive
 from .runner import RunError, checked_zip_digest, json_text, read_json, replace_file, sha256, write_json
 from .setting_sources import build_report, format_report
 
@@ -65,9 +69,15 @@ def import_assets(root, state, assignments):
 
 
 def run_worker(job, seconds):
+    from .workbench_limits import account_scope
+    env = None
+    if scope := account_scope.get():
+        job = {**job, "account_scope": scope}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOD_FACTORY_")}
+        env["MOD_FACTORY_KNOWLEDGE"] = "skills-only"
     try:
         result = subprocess.run([sys.executable, "-m", "mod_factory.project_worker"],
-                                input=json_text(job).encode("utf-8"), capture_output=True, timeout=seconds)
+                                input=json_text(job).encode("utf-8"), capture_output=True, timeout=seconds, env=env)
     except subprocess.TimeoutExpired:
         return {"status": "interrupted", "kind": "deadline", "message": f"任务超过 {seconds} 秒。"}
     if result.returncode:
@@ -78,9 +88,13 @@ def run_worker(job, seconds):
         return {"status": "interrupted", "kind": "exit", "message": "工作进程未提交执行结果。"}
 
 
-def attempt(root, state, key, record, provider, seconds, node=None, guidance=None):
+def attempt(root, state, key, record, provider, seconds, node=None, guidance=None, *, checkpoint):
     history = record.setdefault("attempts", [])
-    directory = root / "attempts" / key / str(len(history) + 1)
+    sequence = len(history) + 1
+    directory = root / "attempts" / key / str(sequence)
+    while directory.exists():
+        sequence += 1
+        directory = directory.with_name(str(sequence))
     for field in ("kind", "digest", "retry_at"):
         record.pop(field, None)
     record.update(status="running", message="")
@@ -88,7 +102,7 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
     state["status"] = "planning" if node is None else "running"
     history.append({"directory": directory.relative_to(root).as_posix(), "status": "running",
                     "revision": state["revision"], "stage": stage})
-    write_json(root / "project.json", state)
+    write_json(checkpoint, state)
     directory.mkdir(parents=True)
     job = {k: state[k] for k in ("request", "assets", "mod_id", "retries")}
     job.update(root=str(root), directory=str(directory), provider=provider)
@@ -100,6 +114,8 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
     else:
         job["answers"] = state.get("answers", [])
     result = run_worker(job, seconds)
+    if result.get("requests"):
+        history[-1]["requests"] = result.pop("requests")
     if node is None:
         conditions_path = directory / "conditions.json"
         state.pop("gameplay_conditions", None)
@@ -124,11 +140,11 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
                 result = {"status": "failed", "kind": "integrity", "message": str(error)}
     history[-1].update({k: v for k, v in result.items() if k != "plan"})
     record.update({k: v for k, v in result.items() if k != "plan"})
-    if result.get("kind") in ("temporary", "configuration"):
+    if result.get("kind") in ("temporary", "configuration", "budget"):
         state["service_error"] = {k: result[k] for k in ("kind", "message", "retry_at") if k in result}
     if result.get("kind") == "storage":
         state["status"] = "storage_error"
-    write_json(root / "project.json", state)
+    write_json(checkpoint, state)
     if result.get("kind") == "storage":
         raise RunError(result["message"])
     return result
@@ -164,9 +180,11 @@ def checked_fragment(root, node, record, assets):
 def publish(root, state, nodes):
     main = f"[CP] {state['mod_id']}/"
     files, changes, dependencies = {}, [], {}
-    ftm = {}
+    ftm, hashes, regions = {}, {}, {}
     for node in nodes:
         patches, paths = checked_fragment(root, node, state["tasks"][node.key], state["assets"])
+        for slot, path in node.asset_paths().items():
+            hashes[main + path] = state["assets"][node.bindings[slot]]
         if node.module.KEY in ("enemy", "dungeon"):
             bundle = {name: read_json(paths.pop(name)) for name in node.companions()}
             merge_ftm_bundle(ftm, bundle, state["mod_id"])
@@ -174,6 +192,7 @@ def publish(root, state, nodes):
             if name in files:
                 raise ValueError(f"组包时发现重复文件 {name}。")
             files[name] = path
+        regions[node.key] = len(changes), len(changes) + len(patches), tuple(node.generated())
         changes.extend(patches)
         for dep in node.pack.get("dependencies", ()):
             name, version = dep["UniqueID"], tuple(map(int, dep["MinimumVersion"].split(".")))
@@ -196,12 +215,15 @@ def publish(root, state, nodes):
                 data = json_text(ftm[name]).encode("utf-8") if name in ftm else files[name].read_bytes()
                 archive.writestr(ZipInfo(name), data, ZIP_DEFLATED)
         digest = checked_zip_digest(temporary)
+        tasks = [(n.key, n.module.KEY, n.spec, n.pack, n.asset_paths()) for n in nodes]
+        audit = verify_archive(temporary, state["mod_id"], tasks, hashes,
+                               links=state["requirements"]["links"], regions=regions)
         path = release / f"{state['mod_id']}-r{state['revision']}-{digest[:12]}.zip"
         if not path.exists() or sha256(path.read_bytes()) != digest:
             replace_file(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return {"zip": path.relative_to(root).as_posix(), "sha256": digest,
+    return {"zip": path.relative_to(root).as_posix(), "sha256": digest, "archive_audit": audit, "created": time.time(),
             "checks": {"static": "passed", "game": "pending"}}
 
 
@@ -223,6 +245,8 @@ def setting_status(root, state):
 def summary(root, state):
     return {**{k: state[k] for k in ("status", "mod_id", "revision", "planner", "tasks", "release")},
             "setting_sources": setting_status(root, state),
+            "versions": project_versions.listing(state),
+            "requirements": state.get("requirements"),
             **({"wiki": state["wiki"]} if "wiki" in state else {}),
             **({"gameplay_conditions": state["gameplay_conditions"]} if "gameplay_conditions" in state else {}),
             **({"groups": state["plan"]["groups"]} if (state.get("plan") or {}).get("groups") else {}),
@@ -236,8 +260,41 @@ def interrupted(record):
         record["attempts"][-1].update(status="interrupted", kind="exit")
 
 
-def execute(root, state, args, provider_factory):
-    path = root / "project.json"
+def approval_digest(state):
+    # 绑定已核对的原话和方案。补图和重试不得替换它们。
+    payload = {k: state[k] for k in ("mod_id", "request", "plan")}
+    return sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+
+
+def check_bound_assets(root, state):
+    """按规划后的用途检查已有文件。缺件留给上传或补图步骤。"""
+    errors = {}
+    for task in state["tasks"].values():
+        specs = contract(MODULES[task["module"]])["assets"]
+        for slot, alias in task["assets"].items():
+            if alias not in state["assets"] or alias in errors:
+                continue
+            spec = specs[slot]
+            digest = state["assets"][alias]
+            try:
+                if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                    raise ValueError("素材摘要无效。")
+                data = (root / "assets" / digest).read_bytes()
+                if sha256(data) != digest:
+                    raise ValueError("文件已变更。")
+                Asset(spec["file"], spec["width"], spec["height"]).validate(data)
+            except OSError:
+                errors[alias] = "无法读取文件。请重新上传素材。"
+            except ValueError as error:
+                errors[alias] = str(error)
+    if errors:
+        state["binding_errors"] = errors
+    else:
+        state.pop("binding_errors", None)
+
+
+def execute(root, state, args, provider_factory, *, checkpoint=None):
+    path = checkpoint or root / "project.json"
     provider = None
 
     def model():
@@ -246,6 +303,8 @@ def execute(root, state, args, provider_factory):
             configured = provider_factory(args)
             provider = dict(base_url=configured.url, model=configured.model, api_key=configured.api_key,
                             timeout=configured.timeout)
+            if getattr(configured, "usage_root", None):
+                provider["usage_root"] = str(configured.usage_root)
         return provider
 
     planner = state["planner"]
@@ -261,9 +320,28 @@ def execute(root, state, args, provider_factory):
         if service.get("retry_at", 0) > time.time():
             raise ValueError("模型服务仍在退避期。请在 retry_at 指定时间后恢复。")
         state.pop("service_error")
-        if planner.get("kind") in ("configuration", "temporary"):
+        if planner.get("kind") in ("configuration", "temporary", "budget"):
             retry.add("@plan")
-        retry.update(k for k, r in state["tasks"].items() if r.get("kind") in ("configuration", "temporary"))
+        retry.update(k for k, r in state["tasks"].items() if r.get("kind") in ("configuration", "temporary", "budget"))
+    if "@plan" in retry and state["plan"] is not None:
+        if service:
+            raise ValueError("请先用 @service 恢复模型服务。")
+        if state["release"] or retry != {"@plan"}:
+            raise ValueError("只能对尚未发布的项目单独执行 @plan。")
+        # 保留旧分工、任务记录和尝试目录。后续重用任务名时也不能覆盖旧结果。
+        snapshot = root / "history" / f"project-r{state['revision']}.json"
+        snapshot.parent.mkdir(exist_ok=True)
+        write_json(snapshot, state)
+        if getattr(args, "revised_request", None):
+            state.update(request=args.revised_request, original_request=args.revised_request, answers=[])
+        state.pop("confirmed_plan", None)
+        if getattr(args, "review_plan", False):
+            state["review_plan"] = True
+        for field in ("requirements", "wiki", "setting_sources", "gameplay_conditions", "publish_error", "binding_errors"):
+            state.pop(field, None)
+        planner.update(status="pending", message="")
+        state.update(revision=state["revision"] + 1, plan=None, tasks={}, status="pending")
+        write_json(path, state)
     if state["plan"] is None:
         supplied = getattr(args, "plan", None)
         if supplied:
@@ -293,7 +371,7 @@ def execute(root, state, args, provider_factory):
                 state["status"] = "failed"
                 write_json(path, state)
                 return
-            result = attempt(root, state, "planner", planner, config, args.task_timeout)
+            result = attempt(root, state, "planner", planner, config, args.task_timeout, checkpoint=path)
             if result["status"] != "succeeded":
                 state["status"] = result["status"]
                 write_json(path, state)
@@ -307,12 +385,18 @@ def execute(root, state, args, provider_factory):
             return
         try:
             nodes = checked_assignments(proposal, state["request"], state["mod_id"])
+            conflicts = identity_issues(nodes)
+            if conflicts:
+                raise ValueError(" ".join(conflicts))
+            links = resolved_links(proposal["tasks"], nodes)
         except (ValueError, KeyError, TypeError) as error:
             planner.update(status="failed", kind="preflight", message=str(error))
             state["status"] = "failed"
             write_json(path, state)
             return
         state["plan"] = proposal
+        state["requirements"] = {"sha256": approval_digest(state), "links": links,
+                                 "relations": read_json(root / "wiki.json").get("relations", [])}
         if supplied:
             sources_path = root / "setting-sources.json"
             targets = [Target(n.key, n.module.KEY, n.spec, set(), game_id=n.pack.get("entry_id")) for n in nodes]
@@ -332,7 +416,41 @@ def execute(root, state, args, provider_factory):
     elif getattr(args, "plan", None):
         raise ValueError("该项目已有确定的分工。请新建项目使用另一份方案。")
     else:
-        nodes = checked_assignments(state["plan"], state["request"], state["mod_id"])
+        try:
+            approved = state.get("requirements")
+            if approved and approved["sha256"] != approval_digest(state):
+                raise ValueError("需求或分工与已接受的方案不符。请恢复原项目或重新规划。")
+            nodes = checked_assignments(state["plan"], state["request"], state["mod_id"])
+            conflicts = identity_issues(nodes)
+            if conflicts:
+                raise ValueError(" ".join(conflicts))
+            if approved is None:
+                state["requirements"] = {"sha256": approval_digest(state), "relations": [], "legacy": True}
+            links = resolved_links(state["plan"]["tasks"], nodes)
+            if state["requirements"].setdefault("links", links) != links:
+                raise ValueError("对象引用与接受方案时的游戏 ID 不符。请重新规划。")
+        except (ValueError, KeyError, TypeError) as error:
+            state.update(status="publish_failed", release=None, publish_error=str(error))
+            write_json(path, state)
+            return
+
+    # 工作台在校验分工后暂停。CLI 恢复同一个项目也不能跳过确认。
+    if state.get("review_plan") and state.get("confirmed_plan") != approval_digest(state):
+        check_bound_assets(root, state)
+        if (state["review_plan"] == "complex" and len(nodes) <= 2 and not state["plan"]["uncovered"]
+                and not state.get("binding_errors")):
+            state["confirmed_plan"] = approval_digest(state)
+        else:
+            state["status"] = "awaiting_confirmation"
+            write_json(path, state)
+            return
+
+    def pause_requested():
+        if getattr(args, "pause_requested", lambda: False)():
+            state["status"] = "paused"
+            write_json(path, state)
+            return True
+        return False
 
     guidance = None
     wiki_record = state.get("wiki", {})
@@ -348,6 +466,8 @@ def execute(root, state, args, provider_factory):
         wiki_record["replay_mode"] = "model" if guidance is not None else "review_unavailable"
     state["status"] = "running"
     for node in nodes:
+        if pause_requested():
+            return
         record = state["tasks"][node.key]
         blocked = [d for d in node.depends if state["tasks"][d]["status"] != "succeeded"]
         if blocked:
@@ -367,6 +487,8 @@ def execute(root, state, args, provider_factory):
                 checked_fragment(root, node, record, state["assets"])
                 continue
             except (ValueError, FileNotFoundError) as error:
+                if checkpoint is not None:
+                    raise RunError(f"无法复用任务 {node.key}。请先检查原版本的任务结果。") from error
                 record.update(status="failed", kind="integrity", message=str(error))
                 state["release"] = None
         if record["status"] in ("failed", "interrupted", "waiting_input") and node.key not in retry:
@@ -394,11 +516,14 @@ def execute(root, state, args, provider_factory):
                 state["service_error"] = {"kind": "configuration", "message": str(error)}
                 record.update(status="blocked", message=str(error))
                 continue
-        attempt(root, state, "task-" + node.key, record, config, args.task_timeout, node, guidance)
+        attempt(root, state, "task-" + node.key, record, config, args.task_timeout, node, guidance, checkpoint=path)
+    if pause_requested():
+        return
     complete = all(r["status"] == "succeeded" for r in state["tasks"].values()) and not state["plan"]["uncovered"]
     if complete and nodes:
         current = state["release"]
-        if not current or not (root / current["zip"]).is_file() or sha256((root / current["zip"]).read_bytes()) != current["sha256"]:
+        if (not current or not current.get("archive_audit") or not (root / current["zip"]).is_file()
+                or sha256((root / current["zip"]).read_bytes()) != current["sha256"]):
             try:
                 state["release"] = publish(root, state, nodes)
             except (ValueError, OSError) as error:
@@ -429,20 +554,43 @@ def create_project(root, request, mod_id, retries, assets, *, original_request=N
         write_json(root / "project.json", state)
 
 
-def attach_assets(root, state, assignments):
+def attach_assets(root, state, assignments, *, sources=None):
+    original_assets = state["assets"].copy()
     changed = import_assets(root, state, assignments)
     if changed:
         nodes = checked_assignments(state["plan"], state["request"], state["mod_id"]) if state["plan"] else []
         affected = set()
         for node in nodes:
             if changed.intersection(node.bindings.values()) or affected.intersection(node.depends):
+                if not affected and state["release"]:
+                    previous = {**state, "assets": original_assets}
+                    state["versions"] = project_versions.archive(root, previous, sources)
                 affected.add(node.key)
                 record = state["tasks"][node.key]
                 for field in ("before_blocked", "blocked_by", "root_causes"):
                     record.pop(field, None)
                 record.update(status="pending", message="素材已更新。")
         if affected or not nodes:
+            if state["release"]:
+                state["change"] = {"note": "替换素材 " + "、".join(sorted(changed)), "affected": sorted(affected)}
             state.update(revision=state["revision"] + 1, status="pending", release=None)
+    if state.get("review_plan") and state["plan"] and state.get("confirmed_plan") != approval_digest(state):
+        check_bound_assets(root, state)
+        state["status"] = "awaiting_confirmation"
+    write_json(root / "project.json", state)
+
+
+def answer_question(root, state, text):
+    if state["plan"] is not None or state["planner"]["status"] != "waiting_input":
+        raise ValueError("当前项目没有待回答的规划问题。")
+    answer = text.strip()
+    if not answer or len(answer) > 6000:
+        raise ValueError("回答须为 1 至 6000 字。")
+    state.setdefault("answers", []).append({"question": state["planner"]["message"], "answer": answer})
+    state["request"] += "\n" + answer
+    state["planner"].update(status="pending", message="")
+    state.pop("gameplay_conditions", None)
+    state.update(revision=state["revision"] + 1, status="pending")
     write_json(root / "project.json", state)
 
 
@@ -453,17 +601,7 @@ def update_project(root, args, provider_factory):
         if args.operation == "asset":
             attach_assets(root, state, args.asset)
         elif args.operation == "answer":
-            if state["plan"] is not None or state["planner"]["status"] != "waiting_input":
-                raise ValueError("当前项目没有待回答的规划问题。")
-            answer = args.text.strip()
-            if not answer or len(answer) > 6000:
-                raise ValueError("回答须为 1 至 6000 字。")
-            state.setdefault("answers", []).append({"question": state["planner"]["message"], "answer": answer})
-            state["request"] += "\n" + answer
-            state["planner"].update(status="pending", message="")
-            state.pop("gameplay_conditions", None)
-            state.update(revision=state["revision"] + 1, status="pending")
-            write_json(path, state)
+            answer_question(root, state, args.text)
         else:
             execute(root, state, args, provider_factory)
         return state

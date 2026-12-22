@@ -75,10 +75,12 @@ def project_options(parser):
 
 
 def parse_args(argv):
+    from .hosted_admin import arguments as hosted_arguments
     parser = argparse.ArgumentParser(prog="mod-factory", description="用 AI 生成星露谷物语内容模组")
     parser.add_argument("--workspace", type=Path, help="指定配置、项目和 Wiki 缓存所在的目录")
     parser.add_argument("--knowledge", choices=("personal", "skills-only"), help="选择本地 Wiki 或仅使用 Skill")
     commands = parser.add_subparsers(dest="command", required=True)
+    hosted_arguments(commands)
     web = commands.add_parser("workbench", help="启动本地浏览器工作台")
     web.add_argument("--port", type=int, default=8765, help="本地监听端口，默认 8765")
     web.add_argument("--workspace", type=Path, default=argparse.SUPPRESS, help="指定本地工作区")
@@ -134,6 +136,7 @@ def parse_args(argv):
 
     record = commands.add_parser("record-game", help="检查游戏导出的数据，并记录人工验收结果")
     record.add_argument("--run", required=True, type=Path)
+    record.add_argument("--session", type=Path, help="项目试玩目录。将各项游戏导出文件放入该目录的 exports 子目录。")
     for flag in sorted({flag for module in MODULES.values() for flag in module.EXPORTS}):
         record.add_argument(f"--{flag}", dest=flag, type=Path)
     for flag in sorted({module.MANUAL_CHECK for module in MODULES.values()}):
@@ -168,7 +171,8 @@ def configured_provider(args, *, interactive=True, config_path=None):
         raise RunError("请在 config.json 中填写 url 和 model，或通过命令行提供模型地址和名称。")
     if not 1 <= args.timeout <= 600:
         raise RunError("模型超时须为 1 至 600 秒。")
-    api_key = endpoint_key(url, config)
+    explicit = args.base_url if config_path is None and not config.get("url") else None
+    api_key = endpoint_key(url, config, explicit_url=explicit)
     if api_key is None and interactive and sys.stdin.isatty():
         api_key = getpass.getpass("API Key（本地无鉴权服务可留空）: ")
     return ChatProvider(url, model, api_key, args.timeout)
@@ -333,10 +337,15 @@ def main(argv=None):
         overrides["MOD_FACTORY_WORKSPACE"] = str(args.workspace.expanduser().resolve())
     if args.knowledge is not None:
         overrides["MOD_FACTORY_KNOWLEDGE"] = args.knowledge
+    if args.command == "hosted":
+        overrides["MOD_FACTORY_KNOWLEDGE"] = "skills-only"
     previous = {key: os.environ.get(key) for key in overrides}
     os.environ.update(overrides)
     try:
         root = workspace_root()
+        if args.command == "hosted":
+            from .hosted_admin import run
+            return run(root, args)
         if hasattr(args, "output") and args.output is None:
             args.output = root / "runs"
         if args.command == "workbench":

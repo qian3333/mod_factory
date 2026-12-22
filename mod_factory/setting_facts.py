@@ -17,7 +17,8 @@ FIELDS = {
              "weather": "钓获天气", "chance": "地点出现概率（%）", "difficulty": "钓鱼难度",
              "movement": "游动方式", "min_size": "最小长度", "max_size": "最大长度", "min_level": "最低钓鱼等级"},
     "npc": {"home_location": "住所地图", "home_tile": "住所格子"},
-    "enemy": {"monster": "刷怪种类"}, "dungeon": {"monster": "击败奖励的怪物种类"},
+    "enemy": {"monster": "刷怪种类", "health": "生命值", "damage": "伤害"},
+    "dungeon": {"monster": "击败奖励的怪物种类", "health": "生命值", "damage": "伤害"},
     "quest": {"monster": "讨伐目标种类"},
 }
 PRICE_LABELS = {"shop_price": "玩家买价（金）", "sell_price": "基础出货价（金）"}
@@ -94,11 +95,15 @@ def chinese_amount(token):
     return total + section + digit
 
 
+def opposite_price_role(role, quote):
+    expected, other = (BUY_PRICE, SELL_PRICE) if role == "shop_price" else (SELL_PRICE, BUY_PRICE)
+    return bool(other.search(quote) and not expected.search(quote))
+
+
 def price_conflict(role, value, quote):
     clauses = [c for part in CLAUSE.split(quote) for c in part.split("、") if has_number(value, c)]
-    expected, other = (BUY_PRICE, SELL_PRICE) if role == "shop_price" else (SELL_PRICE, BUY_PRICE)
     # 同一短句含不同金额时，另一处“出货价”不能排除本处的购买价。
-    return bool(clauses) and all(other.search(c) and not expected.search(c)
+    return bool(clauses) and all(opposite_price_role(role, c)
                                  and all(has_number(value, m[0]) for m in MONEY_AMOUNT.finditer(c)) for c in clauses)
 
 
@@ -186,11 +191,57 @@ def effective_fields(module, spec):
     return values
 
 
+STAT = {"health": r"生命值|血量|\bhp\b", "damage": r"伤害|\bdamage\b",
+        "chance": r"概率|chance", "difficulty": r"难度|difficulty",
+        "min_size": r"最小长度|minimum size", "max_size": r"最大长度|maximum size",
+        "min_level": r"最低钓鱼等级|最低等级|minimum level", "stock": r"库存|限购|限量|stock"}
+OPTIONAL = re.compile(r"最好|尽量|例如|比如|可选|或者|随便|优先|偏好|大约|左右|prefer|optional|for example", re.I)
+
+
+def direct_value(field, quote):
+    """只补齐单义的正向要求。模糊指代、否定句和偏好保留原文供复核。"""
+    if DENIED.search(quote) or OPTIONAL.search(quote) or re.search(r"别刷|别生成", quote):
+        return {}
+    aliases = {"monster": MONSTER_NAMES, "shop": SELLERS, "shop_id": SELLERS, "season": SEASONS,
+               "location": PLACES, "home_location": PLACES, "weather": WEATHER, "movement": MOVEMENTS}
+    if field in aliases:
+        if field == "season" and not re.search(r"[春夏秋冬](季|天|日|[0-9一二三四五六七八九十])|[季节]为?[春夏秋冬]|spring|summer|fall|autumn|winter", quote, re.I):
+            return {}
+        if field == "weather" and not re.search(r"天气|雨天|晴天|下雨|无雨|晴朗|晴时|雨时|weather|sunny|rain", quote, re.I):
+            return {}
+        candidates = [key for key in aliases[field] if supports(field, key, quote)]
+        if field == "weather" and "both" in candidates and not re.search(r"天气|weather", quote, re.I):
+            candidates.remove("both")
+        if field == "location" and "Backwoods" in candidates and "Forest" in candidates:
+            candidates.remove("Forest")
+        if len(candidates) == 1:
+            return {"value": candidates[0]}
+    elif field == "home_tile" and HOME.search(quote):
+        tiles = TILE.findall(quote)
+        if len(tiles) == 1:
+            return {"value": list(map(int, tiles[0]))}
+    elif field in ("start", "end"):
+        clocks = sorted(clock_values(quote))
+        if len(clocks) == 2 and re.search(r"至|到|[-~～]|\bto\b", quote):
+            return {"value": clocks[0 if field == "start" else 1]}
+    elif field in ("stock", "day") and supports(field, None, quote):
+        return {"value": None}
+    elif field in STAT:
+        numbers = re.findall(rf"(?:{STAT[field]})\s*(?:设为|为|是|[:：=])?\s*(\d+)(?![\d.])", quote, re.I)
+        if len(numbers) == 1 and len(numbers[0]) <= 9:
+            return {"value": int(numbers[0])}
+    return {}
+
+
 def possible_fields(module, quote):
     """报告明显提到但缺少语义绑定的字段。这里只提示待确认。"""
     for clause in CLAUSE.split(quote):
         if module in ("enemy", "dungeon", "quest") and any(name.search(clause) for name in MONSTER_NAMES.values()):
             yield "monster", clause
+        if module in ("enemy", "dungeon"):
+            for field in ("health", "damage"):
+                if re.search(STAT[field], clause, re.I):
+                    yield field, clause
         if module in ("shop", "item") and TRADE.search(clause) and any(mentions(v, SELLERS, clause) for v in SELLERS):
             yield ("shop" if module == "shop" else "shop_id"), clause
         if module == "npc" and HOME.search(clause):

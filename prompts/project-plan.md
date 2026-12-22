@@ -2,6 +2,8 @@
 
 阅读世界概述、request、modules 能力目录和 assets 素材别名。按玩家指定的人物、物品和玩法分配任务。只输出 JSON。
 
+逐条落实 intent.relations。先按 goal_ids 定位 producer 对应的任务。再把 consumer 对应任务的指定字段写成 {"from":"来源任务id"}。选项引用另填 outcome。素材格式或尺寸不兼容时，使用不同的别名。用户指定了怪物种类时，显式填写 monster。原话无法唯一确定引用对象时，返回 question。
+
 intent 和 wiki_evidence 含逐项目标、已选 Skill 及文档复核决定。任务使用对应实现目标选定的模块。goals 的原文可按任务切分或合并相邻片段。给相关任务保留 exclude 的限制。只有排除项时不要派生新任务。把 unsupported 的原文和原因列入 uncovered。skill_only 表示按 Skill 和模块已有规则处理。使用 accept 的引文前核对它所属的目标。
 
 输出顶层字段 tasks 和 uncovered。需要登记角色关系时另加 groups。tasks 是任务数组。每个任务含以下字段。

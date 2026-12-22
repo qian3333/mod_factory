@@ -2,7 +2,11 @@
 
 阅读 request、游戏世界概述、modules 的能力边界和 skill_catalog 的说明。先按玩家想看到的变化选择模块和 Skill。比较口语、别称、否定的作用范围和条件。修改已有模组时，结合旧方案、entry 和 allowed_fields。
 
-返回含 goals、requirements、preferences、prices 和 settings 的 JSON 对象。这五个字段都使用数组。requirements 保留硬性条件、禁止事项、素材、数值和时间。preferences 保留用户明确的偏好。单模块 item 和项目模式按以下规则填写 prices。
+返回含 goals、requirements、preferences、prices、settings 和 relations 的 JSON 对象。所有字段都使用数组。requirements 保留硬性条件、禁止事项、素材、数值和时间。preferences 保留用户明确的偏好。单模块 item 和项目模式按以下规则填写 prices。
+
+项目模式先确定对象，再记录跨目标的引用。reference_fields 列出每个使用方可引用的字段及来源模块。用目标顺序编号 g1、g2。每条关系含 consumer、field、producer 和 quote。quote 逐字摘录使用方原话。例子中 g1 新建鱼，g2 上架这条鱼。写成 {"consumer":"g2","field":"item_id","producer":"g1","quote":"威利出售同一种鱼"}。区分新建对象和原版对象。有多个来源时按对象拆分目标。无法确定时请求澄清。没有跨目标引用或使用单模块入口时填 []。
+
+两个商品各写了一次相同金额时，分别为两个目标登记价格。共同定价也要逐目标登记。不要把分别出现的金额合并。怪物名称明确时，在 settings 写明 monster 的值。
 
 goals 中每个对象必须含 quote、meaning、kind、module、skills 和 query。
 

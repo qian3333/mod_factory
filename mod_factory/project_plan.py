@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
+from pathlib import PurePosixPath
 
 from .content import check_plan, check_text_fields, identity, plan_identity, valid_text
 from .modules import get_module, item, recipe, skin
@@ -67,6 +68,10 @@ for consumer in ("event", "festival", "mail", "quest", "dialogue", "interaction"
                                         after_inspection=("interaction",))
 PROJECT_REFERENCES["quest"].update(next_quest=("quest",), destination=("map",), meeting_location=("map",))
 PROJECT_REFERENCES["quest"]["next_quests.quest"] = ("quest",)
+
+
+def needs_dll(module):
+    return any(a.filename.lower().endswith(".dll") for a in getattr(module, "ASSETS", {}).values())
 
 
 def contract(module):
@@ -186,6 +191,25 @@ def extends_upstream(producer, consumer, owned, change):
         return ("answers" in consumer.spec or any(k.startswith("after_") for k in consumer.spec)
                 or change[-1] not in producer.generated()[npc_path(producer.pack, "dialogue.json")])
     return False
+
+
+def check_asset_aliases(nodes):
+    """一个别名对应一份文件。规划时合并每个槽的格式和尺寸约束。"""
+    claims = {}
+    for node in nodes:
+        specs = contract(node.module)["assets"]
+        for slot, alias in node.bindings.items():
+            spec = specs[slot]
+            required = {"格式": PurePosixPath(spec["file"]).suffix,
+                        "宽度": spec["width"], "高度": spec["height"]}
+            values = claims.setdefault(alias, {})
+            for field, value in required.items():
+                if not value:
+                    continue
+                old, owner = values.setdefault(field, (value, f"{node.key}.{slot}"))
+                if old != value:
+                    raise ValueError(f"素材 {alias} 的{field}冲突。{owner} 需要 {old}，"
+                                     f"{node.key}.{slot} 需要 {value}。请分配不同的素材别名。")
 
 
 def checked_assignments(plan, request, mod_id):
@@ -314,6 +338,7 @@ def checked_assignments(plan, request, mod_id):
         if bindings.keys() != node.asset_paths().keys() or not all(item.valid_key(v) for v in bindings.values()):
             raise ValueError(f"{key} 的素材槽须为 {list(node.asset_paths())}，每个槽须绑定一个素材别名。")
         nodes[key] = node
+    check_asset_aliases(nodes.values())
     quests = {n.pack["entry_id"]: n for n in nodes.values() if n.module.KEY == "quest"}
     for node in quests.values():
         if node.spec.get("offer") == "chain" and node.pack["entry_id"] not in chained:

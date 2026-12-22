@@ -16,7 +16,8 @@ from . import setting_facts, setting_sources
 from .provider import model_json, ProviderError, strict_json
 from .paths import ROOT
 from .skill_catalog import describe_skills
-from .project_plan import contract
+from .project_plan import PROJECT_REFERENCES, contract
+from .release_checks import verify_archive
 from . import gameplay_conditions as gameplay, guidance
 
 
@@ -130,11 +131,19 @@ class Run:
             }
             self.trace("model_call", stage=stage, attempt=attempt, record=detail.name)
             write_json(detail, call)
+            history = getattr(self.provider, "events", [])
+            start = len(history)
             try:
                 text = self.provider.complete(call["system"], messages)
             except ProviderError as error:
-                write_json(detail, {**call, "provider_error": str(error)})
+                call["provider_error"] = str(error)
                 raise
+            finally:
+                call["requests"] = history[start:]
+                for event in call["requests"]:
+                    event.update(stage=stage, attempt=attempt)
+                if "provider_error" in call:
+                    write_json(detail, call)
             try:
                 result = model_json(text)
                 if followup and isinstance(result, dict) and set(result) == {"goal", "wiki_query"}:
@@ -144,9 +153,11 @@ class Run:
                     followup = None
                     continue
                 issues = check(result)
-            except ValueError as error:
+            except (ValueError, RecursionError) as error:
                 result = None
                 issues = [str(error)]
+            if issues and call["requests"]:
+                call["requests"][-1]["status"] = "validation_failed"
             write_json(detail, {**call, "output": text, "issues": issues})
             self.trace("checked", stage=stage, attempt=attempt, issues=issues)
             if not issues:
@@ -169,6 +180,8 @@ def interpret(run, request, modules, context, directory, entry=None):
     catalog = routing_catalog(modules)
     fields = {key: setting_facts.fields_for(key, len(modules) > 1) for key in modules if key in setting_facts.FIELDS}
     inputs = {**context, **catalog, "request": request, "module": run.module.KEY, "setting_fields": fields}
+    if len(modules) > 1:
+        inputs["reference_fields"] = PROJECT_REFERENCES
     intent = run.ask("intent", inputs, lambda value: check_intent(value, request, modules, entry), catalog["skill_catalog"])
     write_json(directory / "intent.json", intent)
     return intent
@@ -231,7 +244,10 @@ def review_guidance(directory, request, goals, run=None, *, mode="model", constr
         try:
             run.ask("wiki-review", inputs, check_batch, skills, followup=supplement)
         except (RunError, ProviderError) as error:
-            if isinstance(error, ProviderError) and (error.kind == "configuration" or error.retry_after):
+            if isinstance(error, ProviderError) and (
+                error.kind in ("configuration", "budget") or error.retry_after
+                or run.module.KEY == "project" and error.kind == "temporary"
+            ):
                 raise
             failure = f"未取得有效复核结果。{error}"
         for key in keys:
@@ -318,7 +334,7 @@ def check_icon_spec(spec):
     return []
 
 
-def save_pack(run, candidate, pack, assets, extra):
+def save_pack(run, candidate, pack, assets, extra, specification):
     pack_dir = run.path / "pack" / f"[CP] {pack['mod_id']}"
     pack_dir.mkdir(parents=True)
     if not hasattr(run.module, "compile"):
@@ -346,6 +362,11 @@ def save_pack(run, candidate, pack, assets, extra):
             for name in extra:
                 zip_file.write(pack_dir.parent / name, name)
         digest = checked_zip_digest(temporary)
+        slots = {k or "icon": s["icon"] for k, s in run.module.asset_specs(specification, pack).items()}
+        hashes = {f"{pack_dir.name}/{k}": sha256(data) for k, data in assets.items()}
+        hashes.update({k: sha256(data) for k, data in extra.items()})
+        task = (run.module.KEY, run.module.KEY, specification, pack, slots)
+        audit = verify_archive(temporary, pack["mod_id"], [task], hashes)
         temporary.replace(archive)
     finally:
         temporary.unlink(missing_ok=True)
@@ -353,6 +374,7 @@ def save_pack(run, candidate, pack, assets, extra):
         "pack_dir": pack_dir.relative_to(run.path).as_posix(),
         "zip": archive.name,
         "zip_sha256": digest,
+        "archive_audit": audit,
         "pack_sha256": {name: sha256(data) for name, data in files.items()},
         **({"companion_sha256": {name: sha256(data) for name, data in extra.items()}} if extra else {}),
     }
@@ -471,7 +493,7 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
         plan_skills = list(dict.fromkeys((*module.CORE_SKILLS, *(match["id"] for match in matches))))
         report["skills"] = {"matched": matches, "plan": plan_skills}
         plan_context["intent"] = guidance.planning_intent(intent, evidence)
-        facts = setting_sources.routed_facts(intent, evidence)
+        facts = setting_sources.routed_facts(intent, evidence, enforce=True)
         source_report = None
         if module is item:
             requirements = merge_price_requirements(requirements, intent["prices"], entry)
@@ -563,7 +585,7 @@ def build(run, request, settings, image_mode, source_images, previous=None, allo
             report["skills"]["author"] = author_skills
             candidate = run.ask("author", context, lambda result: check_candidate(module, result, specification, settings),
                                 author_skills, evidence=evidence)
-        report.update(save_pack(run, candidate, settings, assets, extra))
+        report.update(save_pack(run, candidate, settings, assets, extra, specification))
         if previous:
             changes = []
             for document in ("manifest", "content"):

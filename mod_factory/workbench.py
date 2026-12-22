@@ -1,5 +1,4 @@
 """本地工作台使用 CLI 项目格式和调度器。"""
-import base64
 import os
 import re
 import tempfile
@@ -8,35 +7,31 @@ import sys
 import threading
 import uuid
 import webbrowser
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import intake, project
+from . import intake, project, workbench_limits as budget, workbench_policy as policy
+from . import project_revision as revision, project_versions as versions
 from .icons import SIGNATURE
 from .modules import MODULES, item
-from .modules.defined import Asset
 from .project_plan import contract
 from .paths import knowledge_mode
-from .provider import ProviderError, endpoint_url, probe_model, saved_keys, strict_json
-from .runner import ROOT, RunError, json_text, read_json, sha256, write_json
+from .provider import ChatProvider, ProviderError, credentials, endpoint_url, probe_model, saved_keys, strict_json
+from .runner import RunError, json_text, read_json, sha256, write_json
+from .setting_facts import FIELDS, PRICE_LABELS
 from .setting_sources import format_report
-from .workbench_art import can_draw, draw_asset
+from .workbench_art import draw_asset
+from .workbench_assets import (EXAMPLES, FORMATS, SAMPLES, AssetLibrary, asset_slots, blob_path,
+                               draft_files, missing_slots, staged_files)
+from .workbench_policy import Busy, preferences
 
 
 WEB = Path(__file__).with_name("web")
-SAMPLES = ROOT / "examples" / "playtests"
-EXAMPLES = {
-    "fish": ("07-fish-shop", "一条四条腿的鱼", "钓鱼 · 商店", "four-legged-fish.png", {"icon": "four-legged-fish.png"}),
-    "npc": ("03-npc", "遇见制图师阿澜", "村民 · 对话", "alan-portrait.png", {"sprite": "alan-walk.png", "portrait": "alan-portrait.png"}),
-    "map": ("05-map", "探索潮痕石室", "地图 · 传送", "room-preview.png", {"map": "tide-room.tmx", "tiles": "tiles.png"}),
-}
-SAMPLE_FILES = {name for _, _, _, _, files in EXAMPLES.values() for name in files.values()}
 MAX_BODY = 64_000_000
-FORMATS = {".png", ".tmx", ".ogg", ".dll"}
 LEGACY_TITLES = {"item": "物品", "skin": "物品换肤", "recipe": "制作配方"}
 
 
@@ -44,51 +39,58 @@ def module_title(key):
     return LEGACY_TITLES.get(key) or MODULES[key].title
 
 
-def asset_slots(state):
-    slots = {}
-    names = {t["id"]: t["spec"]["name"] for t in (state.get("plan") or {}).get("tasks", [])}
-    for key, task in state["tasks"].items():
-        module = task["module"]
-        for slot, alias in task.get("assets", {}).items():
-            spec = contract(MODULES[module])["assets"][slot]
-            if alias not in slots:
-                slots[alias] = {"alias": alias, "task": key, "module": module, "slot": slot, "spec": spec,
-                                "can_draw": can_draw(spec), "used_by": [], "owners": []}
-            slots[alias]["used_by"].append(key)
-            slots[alias]["owners"].append(names.get(key, key))
-            first = slots[alias]["spec"]
-            if (first["width"], first["height"], Path(first["file"]).suffix) != (
-                    spec["width"], spec["height"], Path(spec["file"]).suffix):
-                slots[alias]["can_draw"] = False
-    return slots
+def play_checks(state):
+    """仅提示本次修订及其下游任务需要复查的行为。"""
+    if not state.get("release") or state["release"]["checks"].get("game") == "passed":
+        return []
+    change = state.get("change", {})
+    affected = set(change.get("affected", []))
+    checks = []
+    for task in state["plan"]["tasks"]:
+        if task["id"] not in affected:
+            continue
+        module, spec = task["module"], task["spec"]
+        name = spec["name"]
+        if module == "shop":
+            checks.append(f"购买「{name}」，核对每件扣款 {spec['price']} 金。")
+        elif module == "item":
+            checks.append(f"核对「{name}」的基础出货价 {spec['sell_price']} 金。")
+            if spec.get("shop_id"):
+                checks.append(f"购买「{name}」，核对每件扣款 {spec['shop_price']} 金。")
+        elif module == "fish":
+            checks.append(f"按设定条件钓到「{name}」，核对基础出货价 {spec['price']} 金。")
+        else:
+            checks.append(f"检查「{name}」的{module_title(module)}效果。")
+    return checks
 
 
-def blob_path(root, digest):
-    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
-        raise ValueError("素材摘要无效。")
-    return root / "assets" / digest
+def highlights(module, spec):
+    """展示已验证的方案值。玩家原话单独保留，便于比较。"""
+    labels = FIELDS.get(module, {}) | PRICE_LABELS
+    if module in ("fish", "shop"):
+        labels["price"] = PRICE_LABELS["shop_price" if module == "shop" else "sell_price"]
+    values = []
+    for key, label in labels.items():
+        value = spec.get(key)
+        if value is None or isinstance(value, (list, dict)):
+            continue
+        choices = getattr(MODULES[module], "fields", {}).get(key, {}).get("choices")
+        if key in ("shop", "shop_id"):
+            value = item.SHOPS.get(value, value)
+        elif key in ("start", "end") and isinstance(value, int):
+            value = f"{value // 100:02d}:{value % 100:02d}"
+        elif isinstance(choices, dict):
+            value = choices.get(value, value)
+        values.append(f"{label} {value}")
+    return values
 
 
-def missing_slots(root, state):
-    slots = asset_slots(state)
-    missing = [slot for alias, slot in slots.items() if alias not in state["assets"]]
-    unused = state["assets"].keys() - slots.keys()
-    for need in missing:
-        spec = need["spec"]
-        need["candidates"] = []
-        for alias in sorted(unused):
-            try:
-                data = blob_path(root, state["assets"][alias]).read_bytes()
-                Asset(spec["file"], spec["width"], spec["height"]).validate(data)
-            except (OSError, ValueError):
-                continue
-            need["candidates"].append(alias)
-    return missing
-
-
-def preferences(root):
-    path = root / "workbench.json"
-    return read_json(path) if path.is_file() else {"generate_missing": False, "sources": {}}
+def diagnostics(state, pref):
+    events = list(pref.get("requests", ()))
+    for key, record in [("planner", state["planner"]), *state["tasks"].items()]:
+        for attempt in record.get("attempts", ()):
+            events.extend({**event, "task": key} for event in attempt.get("requests", ()))
+    return sorted(events, key=lambda event: event["started"])
 
 
 def preference(payload, default):
@@ -98,89 +100,16 @@ def preference(payload, default):
     return value
 
 
-@contextmanager
-def staged_files(files, root=None, state=None):
-    if not isinstance(files, list) or len(files) > 48:
-        raise ValueError("一次最多上传 48 个素材。")
-    slots = asset_slots(state) if state else {}
-    previous = preferences(root)["sources"] if state else {}
-    with tempfile.TemporaryDirectory() as directory:
-        paths, sources = [], {}
-        for file in files:
-            if not isinstance(file, dict) or not item.valid_key(file.get("alias")):
-                raise ValueError("素材别名须以小写字母开头，只能包含小写字母、数字或下划线，最多 32 个字符。")
-            alias = file["alias"]
-            if alias in sources:
-                raise ValueError(f"素材别名重复。请修改 {alias}。")
-            spec = slots.get(alias, {}).get("spec")
-            if "existing" in file and state:
-                existing = file["existing"]
-                if not item.valid_key(existing) or existing not in state["assets"] or not spec:
-                    raise ValueError("请选择已有素材和目标素材槽。")
-                data = blob_path(root, state["assets"][existing]).read_bytes()
-                record = previous.get(existing, {})
-                if record.get("sha256") != state["assets"][existing]:
-                    record = {}
-                name = record.get("name", Path(spec["file"]).name)
-                source = record.get("kind", "uploaded")
-            elif "sample" in file and file["sample"] in SAMPLE_FILES:
-                name, source = file["sample"], "sample"
-                data = (SAMPLES / "assets" / name).read_bytes()
-            else:
-                name, source = file.get("name"), "uploaded"
-                encoded = file.get("data")
-                if not isinstance(encoded, str) or len(encoded) > 32_000_000:
-                    raise ValueError("单个素材最多 24 MB。")
-                try:
-                    data = base64.b64decode(encoded, validate=True)
-                except ValueError:
-                    raise ValueError("上传内容无效。请重新选择文件。") from None
-            if not isinstance(name, str) or len(name) > 255 or Path(name).suffix.lower() not in FORMATS:
-                raise ValueError("请选择 PNG、TMX、OGG 或 DLL 文件。")
-            source_spec = spec or {"file": "asset" + Path(name).suffix.lower(), "width": 0, "height": 0}
-            Asset(source_spec["file"], source_spec["width"], source_spec["height"]).validate(data)
-            path = Path(directory) / alias
-            path.write_bytes(data)
-            paths.append(f"{alias}={path}")
-            sources[alias] = {"kind": source, "name": Path(name).name, "sha256": sha256(data)}
-        yield paths, sources
-
-
-def draft_files(root, previous, files):
-    if not isinstance(files, list) or len(files) > 48:
-        raise ValueError("一次最多上传 48 个素材。")
-    saved, new, aliases = {}, [], set()
-    for file in files:
-        alias = file.get("alias") if isinstance(file, dict) else None
-        if not item.valid_key(alias) or alias in aliases:
-            raise ValueError("请为每份素材填写唯一的英文小写别名。")
-        aliases.add(alias)
-        if "stored" not in file:
-            new.append(file)
-            continue
-        reference = file["stored"]
-        if set(file) != {"alias", "stored"} or not item.valid_key(reference) or reference not in previous:
-            raise ValueError("草稿中找不到这份素材。请重新上传。")
-        saved[alias] = previous[reference]
-    if new:
-        with staged_files(new) as (paths, sources):
-            project.import_assets(root, {"assets": {}}, paths)
-            saved.update(sources)
-    return saved
-
-
-class Busy(ValueError):
-    pass
-
-
 class Workbench:
     def __init__(self, projects, config, *, generate=draw_asset):
         self.projects = Path(projects).resolve()
         self.config = Path(config).resolve()
         self.generate = generate
         self.projects.mkdir(parents=True, exist_ok=True)
+        self.library = AssetLibrary(self.projects)
         self.paths = {}
         self.active = {}
+        self.running = {}
         self.mutex = threading.RLock()
 
     def options(self, operation="resume", **values):
@@ -195,27 +124,50 @@ class Workbench:
         from .__main__ import read_model_config
         config = read_model_config(self.config)
         url, model = config.get("url", ""), config.get("model", "")
-        env = [name for name in ("BASE_URL", "MODEL", "API_KEY") if os.getenv("MOD_FACTORY_" + name)]
+        env = [name for name in ("BASE_URL", "MODEL") if os.getenv("MOD_FACTORY_" + name)]
+        active = os.getenv("MOD_FACTORY_BASE_URL") or url
+        try:
+            source = credentials(active, config)[1] if active else "none"
+        except ValueError:
+            source = "none"
+        if source == "environment":
+            env.append("API_KEY")
         return {"url": url, "model": model, "has_key": bool(config.get("apikey")), "overrides": env,
+                "key_source": source, "unbound_key": bool(os.getenv("MOD_FACTORY_API_KEY") and "BASE_URL" not in env),
                 "active_url": os.getenv("MOD_FACTORY_BASE_URL") or url, "active_model": os.getenv("MOD_FACTORY_MODEL") or model,
                 "ready": bool((os.getenv("MOD_FACTORY_BASE_URL") or url).strip() and
                               (os.getenv("MOD_FACTORY_MODEL") or model).strip())}
 
-    def save_settings(self, payload):
+    def candidate(self, payload):
         from .__main__ import read_model_config
         url, model, key = (payload.get(f, "") for f in ("url", "model", "apikey"))
         if not all(isinstance(v, str) for v in (url, model, key)) or not model.strip() or len(model) > 300:
             raise ValueError("请填写模型地址和模型名称。")
         endpoint = endpoint_url(url)
+        old = read_model_config(self.config)
+        keys = saved_keys(old)
+        previous_key = keys.pop(endpoint, "")
+        value = key.strip() or previous_key
+        if payload.get("clear_key") is True:
+            value = ""
+        return {**old, "url": url.strip(), "model": model.strip(), "apikey": value, "api_keys": keys}
+
+    def probe(self, payload):
+        if payload:
+            config = self.candidate(payload)
+            url = os.getenv("MOD_FACTORY_BASE_URL") or config["url"]
+            provider = ChatProvider(url, os.getenv("MOD_FACTORY_MODEL") or config["model"],
+                                    credentials(url, config)[0], 30)
+        else:
+            provider = self.provider(self.options())
+        probe_model(provider)
+        return {"url": provider.url, "model": provider.model}
+
+    def save_settings(self, payload):
         with self.mutex:
-            old = read_model_config(self.config)
-            keys = saved_keys(old)
-            previous_key = keys.pop(endpoint, "")
-            value = key.strip() or previous_key
-            if payload.get("clear_key") is True:
-                value = ""
+            config = self.candidate(payload)
             self.config.parent.mkdir(parents=True, exist_ok=True)
-            write_json(self.config, {**old, "url": url.strip(), "model": model.strip(), "apikey": value, "api_keys": keys})
+            write_json(self.config, config)
             return self.settings()
 
     def drafts(self):
@@ -243,7 +195,7 @@ class Workbench:
             subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(root)])
 
     def register(self, root):
-        key = sha256(root.relative_to(self.projects).as_posix().encode())[:24]
+        key = sha256((self.namespace + root.relative_to(self.projects).as_posix()).encode())[:24]
         with self.mutex:
             self.paths[key] = root
         return key
@@ -286,8 +238,19 @@ class Workbench:
 
     def row(self, root, state):
         request = state.get("original_request", state["request"])
-        return {"id": self.register(root), "title": request.splitlines()[0][:48], "mod_id": state["mod_id"],
-                "status": state["status"], "updated": (root / "project.json").stat().st_mtime}
+        pref = preferences(root)
+        status = state["status"]
+        if state.get("service_error"):
+            status = "service_error"
+        tasks = (state.get("plan") or {}).get("tasks", [])
+        names = list(dict.fromkeys(t["spec"]["name"] for t in tasks if t.get("spec", {}).get("name")))
+        title = "、".join(names[:2]) if names else request.splitlines()[0]
+        if len(names) > 2:
+            title += "等"
+        return {"id": self.register(root), "title": title[:32] + ("…" if len(title) > 32 else ""), "mod_id": state["mod_id"],
+                "favorite": pref.get("favorite", False), "archived": pref.get("archived", False),
+                "status": state["status"], "display_status": status,
+                "updated": (root / "project.json").stat().st_mtime}
 
     def resolve(self, key):
         if key not in self.paths:
@@ -307,12 +270,16 @@ class Workbench:
             monsters = getattr(module, "fields", {}).get("monster", {}).get("choices", {})
             modules.append({"id": key, "title": module_title(key), "scope": info["scope"], "assets": info["assets"],
                             "monsters": list(monsters.values()), "dependencies": info["dependencies"]})
-        return {"projects": self.listing(), "drafts": self.drafts(), "directory": str(self.projects), "knowledge": knowledge_mode(),
+        return {"api_version": 2, "workspace": sha256(str(self.projects).encode())[:16],
+                "limits": budget.DEFAULTS, "maximum": budget.MAXIMUM,
+                "capabilities": {"directory": True, "local_model": True, "formats": sorted(FORMATS)},
+                "projects": self.listing(), "drafts": self.drafts(), "directory": str(self.projects), "knowledge": knowledge_mode(),
                 "examples": examples, "modules": modules, "settings": self.settings()}
 
     def detail(self, root):
         with self.mutex:
             activity = self.active.get(root)
+            running = self.running.get(root)
         state, pref = read_json(root / "project.json"), preferences(root)
         slots = asset_slots(state)
         files = []
@@ -326,17 +293,36 @@ class Workbench:
                 with path.open("rb") as stream:
                     picture = stream.read(8) == SIGNATURE
             files.append({"alias": key, "kind": source.get("kind", "uploaded"), "name": source.get("name", key),
-                          "picture": picture, "slot": slots.get(key, {}).get("slot"),
+                          "picture": picture, "slot": slots.get(key, {}).get("slot"), "spec": slots.get(key, {}).get("spec"),
                           "module": slots.get(key, {}).get("module"), "owners": slots.get(key, {}).get("owners", [])})
+        specs = {t["id"]: t["spec"] for t in (state.get("plan") or {}).get("tasks", [])}
         tasks = [{"id": key, "title": module_title(t["module"]), "status": t["status"],
+                  "name": specs[key]["name"], "spec": specs[key], "highlights": highlights(t["module"], specs[key]),
+                  "depends_on": t.get("depends_on", []), "assets": t.get("assets", {}),
                   "message": t.get("message", ""), "goals": t.get("goals", [])} for key, t in state["tasks"].items()]
+        sources = project.setting_status(root, state)
+        missing = missing_slots(root, state)
+        usage = budget.usage(root)
+        active = (running or {"can_pause": False}) if activity else None
         return {**self.row(root, state), "request": state.get("original_request", state["request"]),
+                "full_request": state["request"], "revision_draft": pref.get("revision_draft"),
+                "usage": usage, "previous_release": bool(pref.get("previous_release")),
+                "versions": versions.listing(state), "edit": pref.get("edit"),
+                "revision_turns": state.get("revision_turns", []), "play_checks": play_checks(state),
+                "version": running["version"] if running else policy.version(state, pref, usage),
+                "allowed_actions": policy.actions(state, pref, missing, active),
+                "settings_status": sources["status"], "gameplay_conditions": state.get("gameplay_conditions"),
+                "diagnostics": diagnostics(state, pref),
+                "relations": state.get("requirements", {}).get("links", []),
+                "can_replan": state["plan"] is not None and not state["release"] and not state.get("service_error"),
                 "answers": state.get("answers", []), "planner": {k: state["planner"].get(k) for k in ("status", "message")},
-                "activity": activity, "tasks": tasks, "files": files, "missing": missing_slots(root, state),
+                "activity": "已申请暂停，正在完成当前步骤" if running and running["pause"].is_set() else activity,
+                "binding_errors": state.get("binding_errors", {}),
+                "tasks": tasks, "files": files, "missing": missing,
                 "generate_missing": pref["generate_missing"], "error": pref.get("error") or state.get("publish_error"),
                 "art_errors": pref.get("art_errors", {}), "service": state.get("service_error"),
                 "release": state.get("release"), "uncovered": (state.get("plan") or {}).get("uncovered", []),
-                "settings_report": format_report(project.setting_status(root, state)) if state.get("plan") else ""}
+                "settings_report": format_report(sources) if state.get("plan") else ""}
 
     def draft_root(self, key):
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
@@ -348,6 +334,7 @@ class Workbench:
         status = "ready" if turns and turns[-1]["decision"] == "ready" else "collecting"
         return {"draft_id": root.name, "revision": len(turns), "turns": turns,
                 "status": "started" if state.get("id") else status,
+                "review_plan": state.get("review_plan", True),
                 "pending_text": state.get("pending_text", ""),
                 "generate_missing": state["generate_missing"], "files": state["files"],
                 **({"error": state["start_error"]} if state.get("start_error") else {}),
@@ -369,18 +356,29 @@ class Workbench:
             with tempfile.TemporaryDirectory(dir=draft) as directory:
                 prepared = Path(directory) / "project"
                 project.create_project(prepared, request, None, 2, files, original_request=original, answers=answers)
-                write_json(prepared / "workbench.json", {"generate_missing": state["generate_missing"], "sources": state["files"]})
+                if "review_plan" in state:
+                    project_state = read_json(prepared / "project.json")
+                    project_state["review_plan"] = True if state["review_plan"] else "complex"
+                    write_json(prepared / "project.json", project_state)
+                write_json(prepared / "usage.json", budget.usage(draft))
+                write_json(prepared / "workbench.json", {"generate_missing": state["generate_missing"],
+                           "sources": state["files"], "requests": state.get("requests", [])})
                 prepared.rename(root)
         if not state.get("id"):
             key = self.register(root)
             if read_json(root / "project.json")["status"] == "pending":
-                self.act(root, "resume", {})
+                self.start_project(root)
             state["id"] = key
             state.pop("start_error", None)
             write_json(draft / "draft.json", state)
 
+    namespace = ""
+
+    def start_project(self, root):
+        self.act(root, "resume", {})
+
     def create(self, payload):
-        if not set(payload) <= {"request", "draft_id", "revision", "files", "generate_missing"}:
+        if not set(payload) <= {"request", "draft_id", "revision", "files", "generate_missing", "review_plan", "limits", "prices"}:
             raise ValueError("请只提交本轮需求、草稿编号、版本和素材选项。")
         text = payload.get("request")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 6000:
@@ -389,7 +387,11 @@ class Workbench:
         expected = payload.get("revision", 0)
         if type(expected) is not int or expected < 0:
             raise ValueError("需求草稿版本无效。")
-        submission = {k: payload[k] for k in ("request", "files", "generate_missing") if k in payload}
+        if "review_plan" in payload and type(payload["review_plan"]) is not bool:
+            raise ValueError("请选择是否预览方案。")
+        if "limits" in payload:
+            budget.limits(payload["limits"])
+        submission = {k: v for k, v in payload.items() if k not in ("draft_id", "revision")}
         stamp = sha256(json_text(submission).encode())
         root = self.draft_root(payload.get("draft_id", uuid.uuid4().hex))
         root.mkdir(parents=True, exist_ok=True)
@@ -409,16 +411,33 @@ class Workbench:
             if turns and turns[-1]["decision"] == "ready" and text != turns[-1]["text"]:
                 raise Busy("这份需求已经确认。请重发最后一条消息恢复建项，或新建对话。")
             state["generate_missing"] = preference(payload, state["generate_missing"])
+            if "review_plan" in payload:
+                state["review_plan"] = payload["review_plan"]
+            if "limits" in payload:
+                budget.set_limits(root, payload["limits"], payload.get("prices"))
             if "files" in payload:
-                state["files"] = draft_files(root, state["files"], payload["files"])
+                state["files"] = draft_files(root, state["files"], payload["files"], self.library.get)
             state["pending_text"] = text
             write_json(path, state)
             if not turns or turns[-1]["decision"] != "ready":
+                providers = []
+
+                def intake_provider():
+                    providers.append(self.provider(self.options()))
+                    providers[-1].usage_root = root
+                    return providers[-1]
+
                 try:
-                    decision = intake.assess(turns, text, lambda: self.provider(self.options()))
+                    decision = intake.assess(turns, text, intake_provider)
                 except (RunError, ProviderError, ValueError) as error:
                     return {**self.draft_view(root, state), "status": "unavailable",
                             "error": f"这次未能判断需求。{error}"}
+                finally:
+                    for provider in providers:
+                        for index, event in enumerate(provider.events, 1):
+                            state.setdefault("requests", []).append({**event, "stage": "intake", "attempt": index})
+                    if providers:
+                        write_json(path, state)
                 turns.append({"text": text, **decision})
                 state.pop("pending_text", None)
                 state["last_submission"] = stamp
@@ -431,69 +450,189 @@ class Workbench:
                     write_json(path, state)
             return self.draft_view(root, state)
 
-    def act(self, root, action, payload):
-        if action not in {"resume", "assets", "answer", "generate", "preference"}:
+    def command(self, root, action, body):
+        key, stamp = policy.operation(action, body)
+        if action == "pause":
+            with self.mutex:
+                running = self.running.get(root)
+                if not running or body.get("expected_version") != running["version"]:
+                    raise Busy("这次运行已结束。请查看当前进度。")
+                running["pause"].set()
+                running["can_pause"] = False
+            return
+        if policy.replay(preferences(root), key, stamp):
+            return
+        self.act(root, action, body, receipt=(key, stamp))
+
+    def act(self, root, action, payload, *, receipt=None):
+        if not receipt and action not in {"resume", "assets", "answer", "generate", "preference"}:
             raise FileNotFoundError("找不到操作。")
         with self.mutex:
             if root in self.active:
                 raise Busy("工作台正在处理这个项目。")
             self.active[root] = "正在读取项目"
         lease = ExitStack()
+        launched = False
         try:
             lease.enter_context(project.project_lock(root, ".workbench.lock"))
-            pref = preferences(root)
-            pref["generate_missing"] = preference(payload, pref["generate_missing"])
-            retry = payload.get("retry", [])
-            if not isinstance(retry, list) or not all(isinstance(k, str) for k in retry):
-                raise ValueError("重试任务格式无效。")
-            if action == "assets":
-                if not payload.get("files"):
-                    raise ValueError("请先选择素材。")
-                with project.project_lock(root):
-                    state = read_json(root / "project.json")
-                    with staged_files(payload["files"], root, state) as (files, sources):
-                        project.attach_assets(root, state, files)
+            with project.project_lock(root):
+                pref = preferences(root)
+                state = read_json(root / "project.json")
+                missing = missing_slots(root, state)
+                if receipt:
+                    key, stamp = receipt
+                    if policy.replay(pref, key, stamp):
+                        return
+                    usage = budget.usage(root)
+                    policy.check(action, payload, {
+                        "version": policy.version(state, pref, usage), "usage": usage,
+                        "allowed_actions": policy.actions(state, pref, missing, None), "missing": missing,
+                        "files": [{"alias": alias} for alias in state["assets"]],
+                        "tasks": [{"id": k, "status": t["status"]} for k, t in state["tasks"].items()]})
+                    receipts = pref.setdefault("receipts", {})
+                    receipts[key] = stamp
+                    # 版本号包含操作计数。即使清理旧回执，过期请求也不能重新执行。
+                    pref["sequence"] = pref.get("sequence", 0) + 1
+                    if len(receipts) > 128:
+                        pref["receipts"] = {key: stamp}
+                pref["generate_missing"] = preference(payload, pref["generate_missing"])
+                retry = payload.get("retry", [])
+                if not isinstance(retry, list) or not all(isinstance(k, str) for k in retry):
+                    raise ValueError("重试任务格式无效。")
+                if action == "assets":
+                    if not payload.get("files"):
+                        raise ValueError("请先选择素材。")
+                    with staged_files(payload["files"], root, state, library=self.library.get) as (files, sources):
+                        previous = state.get("release")
+                        project.attach_assets(root, state, files, sources=pref["sources"])
+                        if previous and not state.get("release"):
+                            pref["previous_release"] = previous
                         pref["sources"].update(sources)
                         for alias in sources:
                             pref.get("art_errors", {}).pop(alias, None)
-            elif action == "answer":
-                if not isinstance(payload.get("text"), str):
-                    raise ValueError("请填写回答。")
-                if intake.control_text(payload["text"]):
-                    raise ValueError(intake.BOUNDARY)
-                project.update_project(root, self.options("answer", text=payload["text"]), self.provider)
-            if action != "preference":
+                elif action == "answer":
+                    if not isinstance(payload.get("text"), str):
+                        raise ValueError("请填写回答。")
+                    if intake.control_text(payload["text"]):
+                        raise ValueError(intake.BOUNDARY)
+                    project.answer_question(root, state, payload["text"])
+                elif action == "confirm":
+                    if state["status"] != "awaiting_confirmation" or state["plan"]["uncovered"]:
+                        raise Busy("当前方案不能确认。")
+                    project.check_bound_assets(root, state)
+                    if state.get("binding_errors"):
+                        write_json(root / "project.json", state)
+                        raise Busy("素材与方案不符。请先替换标出的文件。")
+                    state["confirmed_plan"] = project.approval_digest(state)
+                    pref.pop("revision_draft", None)
+                    state["status"] = "pending"
+                    write_json(root / "project.json", state)
+                elif action == "replan":
+                    retry = ["@plan"]
+                elif action == "service":
+                    retry = ["@service"]
+                elif action == "retry":
+                    retry = [payload["task"]]
+                elif action == "resume" and not state["plan"] and state["planner"]["status"] in ("failed", "interrupted", "running"):
+                    retry = ["@plan"]
+                elif action == "organize":
+                    pref.update({k: payload[k] for k in ("archived", "favorite") if k in payload})
+                elif action == "limits":
+                    budget.set_limits(root, payload["limits"], payload.get("prices"))
+                elif action == "discard":
+                    pref.pop("edit", None)
+                    pref.pop("error", None)
+                elif action == "restore":
+                    versions.restore(root, state, pref, payload["number"])
+                if action in ("preference", "organize", "limits", "discard", "restore") or (
+                        action == "assets" and state["status"] == "awaiting_confirmation"):
+                    write_json(root / "workbench.json", pref)
+                    return
                 pref.pop("error", None)
-            write_json(root / "workbench.json", pref)
-            if action == "preference":
-                lease.close()
-                with self.mutex:
-                    self.active.pop(root, None)
-                return
-            threading.Thread(target=self.work, args=(root, retry, action == "generate", pref, lease), daemon=True).start()
-        except Exception:
-            lease.close()
+                write_json(root / "workbench.json", pref)
+            pause = threading.Event()
             with self.mutex:
-                self.active.pop(root, None)
-            raise
+                self.running[root] = {"version": uuid.uuid4().hex, "pause": pause, "can_pause": True}
+            options = self.options(retry=retry, pause_requested=pause.is_set, review_plan=action == "replan",
+                                   edit_action=action if action in ("revise", "apply") else None,
+                                   edit_base=revision.base(state) if action in ("revise", "apply") else None,
+                                   edit_text=payload.get("text"),
+                                   revised_request=payload.get("request", "").strip() if action == "replan" else None)
+            selected = payload.get("aliases", True) if action == "generate" else False
+            self.schedule(root, options, selected, pref, lease)
+            launched = True
+        finally:
+            if not launched:
+                self.finish(root, lease)
 
-    def work(self, root, retry, draw_once, pref, lease):
+    def schedule(self, *args):
+        threading.Thread(target=self.work, args=args, daemon=True).start()
+
+    def finish(self, root, lease):
+        lease.close()
+        with self.mutex:
+            self.active.pop(root, None)
+            self.running.pop(root, None)
+
+    def work(self, root, options, draw_once, pref, lease):
+        provider = None
+
+        def configured(options):
+            nonlocal provider
+            if provider is None:
+                provider = self.provider(options)
+                provider.usage_root = root
+            return provider
+
         try:
-            options = self.options(retry=retry)
+            if options.edit_action:
+                preview = options.edit_action == "revise"
+                with self.mutex:
+                    self.active[root] = "正在核对修订要求" if preview else "正在生成并检查新版"
+                with project.project_lock(root):
+                    state = read_json(root / "project.json")
+                    revision.check_base(state, {"base": options.edit_base})
+                    if options.pause_requested():
+                        return
+                    if preview:
+                        revision.propose(state, pref, options.edit_text.strip(), lambda: configured(options))
+                    else:
+                        revision.apply(root, state, pref, options, configured)
+                return
             with self.mutex:
-                self.active[root] = "正在运行模组管线"
-            state = project.update_project(root, options, self.provider)
+                self.active[root] = "正在检查并制作模组"
+            if options.revised_request:
+                previous = read_json(root / "project.json")
+                if previous["request"] != options.revised_request:
+                    pref["revision_draft"] = options.revised_request
+                    decision = intake.assess([], options.revised_request, lambda: configured(options))
+                    if decision["decision"] != "ready":
+                        pref["error"] = decision["reply"] + " 请在「修改需求并重新规划」中补全需求。原方案已保留。"
+                        return
+                if options.pause_requested():
+                    return
+                pref.pop("revision_draft", None)
+            state = project.update_project(root, options, configured)
+            if state.get("service_error") or state["status"] != "incomplete":
+                return
+            if "@service" in options.retry:
+                draw_once = pref.pop("retry_art", False) or draw_once
             if not (pref["generate_missing"] or draw_once):
                 return
             added = False
             for need in missing_slots(root, state):
                 alias = need["alias"]
+                if options.pause_requested():
+                    break
+                if isinstance(draw_once, list) and alias not in draw_once:
+                    continue
                 if not need["can_draw"] or need["candidates"]:
                     continue
                 with self.mutex:
                     self.active[root] = "模型正在补画 " + alias
                 try:
-                    data = self.generate(root, state, need, self.provider(options))
+                    budget.reserve(root, image=True)
+                    data = self.generate(root, state, need, configured(options))
                     with tempfile.TemporaryDirectory() as directory, project.project_lock(root):
                         state = read_json(root / "project.json")
                         still_missing = next((n for n in missing_slots(root, state) if n["alias"] == alias), None)
@@ -508,35 +647,39 @@ class Workbench:
                 except (RunError, ProviderError, ValueError, OSError) as error:
                     pref.setdefault("art_errors", {})[alias] = str(error)
                     if isinstance(error, ProviderError):
+                        if error.kind in ("configuration", "temporary", "budget"):
+                            pref["retry_art"] = draw_once
+                            with project.project_lock(root):
+                                state = read_json(root / "project.json")
+                                state["service_error"] = error.failure()
+                                write_json(root / "project.json", state)
                         break
                 finally:
                     write_json(root / "workbench.json", pref)
-            if added:
+            if added or options.pause_requested():
                 with self.mutex:
                     self.active[root] = "正在用补齐的素材构建"
-                project.update_project(root, self.options(retry=[]), self.provider)
+                project.update_project(root, self.options(retry=[], pause_requested=options.pause_requested), configured)
         except Exception as error:
             pref["error"] = str(error)
         finally:
             try:
+                if provider:
+                    pref.setdefault("requests", []).extend(provider.events)
                 write_json(root / "workbench.json", pref)
             finally:
-                lease.close()
-                with self.mutex:
-                    self.active.pop(root, None)
+                self.finish(root, lease)
 
-    def download(self, root):
+    def download(self, root, *, previous=False, number=None):
         state = read_json(root / "project.json")
-        release = state.get("release")
-        if not release or state["status"] != "built":
-            raise FileNotFoundError("这个项目尚未生成发布包。")
-        path = (root / release["zip"]).resolve()
-        if path.parent != (root / "releases").resolve() or path.suffix != ".zip":
-            raise ValueError("发布包路径无效。")
-        data = path.read_bytes()
-        if sha256(data) != release["sha256"]:
-            raise ValueError("发布包摘要不匹配。请重新构建。")
-        return data, path.name
+        if previous:
+            release = preferences(root).get("previous_release")
+            if not release:
+                raise FileNotFoundError("找不到上次的成品。")
+            return versions.read_archive(root, release)
+        if number is not None:
+            state, _ = versions.load(root, state, number)
+        return versions.download(root, state)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -546,6 +689,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, bytes):
             data = json_text(data).encode()
         self.send_response(status)
+        for name, value in getattr(self, "extra_headers", {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -569,6 +714,7 @@ class Handler(BaseHTTPRequestHandler):
         if host not in hosts:
             return self.reply(403, {"error": "请通过本机工作台地址访问。"})
         path = urlsplit(self.path).path
+        payload = None
         if post:
             if (self.headers.get("Origin", "http://" + host) != "http://" + host or
                     self.headers.get("X-Workbench") != "local" or self.headers.get_content_type() != "application/json"):
@@ -579,12 +725,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = strict_json(self.rfile.read(length).decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("请提交 JSON 对象。")
+        return self.route(app, path, post, payload)
+
+    def route(self, app, path, post, payload):
+        if post:
             if path == "/api/settings":
                 return self.reply(200, app.save_settings(payload))
             if path == "/api/probe":
-                provider = app.provider(app.options())
-                probe_model(provider)
-                return self.reply(200, {"url": provider.url, "model": provider.model})
+                return self.reply(200, app.probe(payload))
+            if path == "/api/library":
+                return self.reply(201, app.library.add(payload))
             if path == "/api/directory":
                 app.open_directory(app.projects)
                 return self.reply(200, {"ok": True})
@@ -592,25 +742,43 @@ class Handler(BaseHTTPRequestHandler):
                 root, state = app.demo()
                 return self.reply(201, app.row(root, state))
             if path == "/api/projects":
+                payload.setdefault("review_plan", True)
+                payload.setdefault("generate_missing", False)
                 result = app.create(payload)
                 return self.reply(201 if result.get("id") else 200, result)
         elif path == "/api/bootstrap":
             return self.reply(200, app.bootstrap())
         elif path == "/api/projects":
             return self.reply(200, app.listing())
+        elif path == "/api/library":
+            return self.reply(200, app.library.entries())
+        elif image := re.fullmatch(r"/api/library/([a-f0-9]{64})", path):
+            entry, data = app.library.get(image[1])
+            if not data.startswith(SIGNATURE):
+                raise FileNotFoundError()
+            return self.reply(200, data, "image/png")
         elif path == "/api/drafts":
             return self.reply(200, app.drafts())
         elif draft_match := re.fullmatch(r"/api/intake/([0-9a-f]{32})", path):
             root = app.draft_root(draft_match[1])
             return self.reply(200, app.draft_view(root, read_json(root / "draft.json")))
+        if not post and (match := re.fullmatch(r"/api/projects/([0-9a-f]{24})/versions/([1-9][0-9]{0,8})/download", path)):
+            data, name = app.download(app.resolve(match[1]), number=int(match[2]))
+            return self.reply(200, data, "application/zip", filename=name)
+        if not post and (match := re.fullmatch(r"/api/projects/([0-9a-f]{24})/compare/([1-9][0-9]{0,8})/([1-9][0-9]{0,8})", path)):
+            root = app.resolve(match[1])
+            result = versions.compare(root, read_json(root / "project.json"), int(match[2]), int(match[3]))
+            for change in result["changes"]:
+                change["label"] = revision.field_label(change["module"], change["field"])
+            return self.reply(200, result)
         match = re.fullmatch(r"/api/projects/([0-9a-f]{24})(?:/([a-z]+)(?:/([a-z][a-z0-9_]{0,31}))?)?", path)
         if match:
             key, action, alias = match.groups()
             root = app.resolve(key)
             if not post and not action:
                 return self.reply(200, app.detail(root))
-            if not post and action == "download" and not alias:
-                data, name = app.download(root)
+            if not post and action in ("download", "previous") and not alias:
+                data, name = app.download(root, previous=action == "previous")
                 return self.reply(200, data, "application/zip", filename=name)
             if not post and action == "image" and alias:
                 digest = read_json(root / "project.json")["assets"].get(alias)
@@ -622,12 +790,17 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "directory":
                     app.open_directory(root)
                     return self.reply(200, {"ok": True})
-                app.act(root, action, payload)
+                app.command(root, action, payload)
                 return self.reply(202, {"id": key})
         if not post:
             static = {"/": ("index.html", "text/html; charset=utf-8"),
                       "/style.css": ("style.css", "text/css; charset=utf-8"),
-                      "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/farm.jpg": ("farm.jpg", "image/jpeg")}
+                      "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                      "/ui.js": ("ui.js", "text/javascript; charset=utf-8"),
+                      "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
+                      "/project.js": ("project.js", "text/javascript; charset=utf-8"),
+                      "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
+                      "/farm.jpg": ("farm.jpg", "image/jpeg")}
             if path in static:
                 name, mime = static[path]
                 return self.reply(200, (WEB / name).read_bytes(), mime)
