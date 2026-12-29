@@ -206,7 +206,7 @@ FARM_MODULES = (
                   {"adoption_price": optional(PRICE), "availability": optional(enum(("start", "adoption", "both")))},
                   pet_patches, {}, "添加一个叫雨云猫的猫品种，可在新存档选择或从玛妮处领养。",
                   WIKI + "Pets", {"pets": 0}, PET_ASSETS),
-    DefinedModule("fish", "钓鱼", "添加一个可用普通鱼竿在指定地点、季节、时段和天气下钓到的新鱼种。",
+    DefinedModule("fish", "钓鱼", "创建鱼类物品和图标，并设置普通鱼竿的钓获地点、季节、时段和天气。商店可直接引用这条鱼，无需另建同名物品。",
                   {"location": enum({"Beach": "海滩", "Town": "鹈鹕镇河流", "Mountain": "山区湖泊"}), "season": enum(SEASONS),
                    **DAYTIME, "weather": enum({"sunny": "晴天", "rainy": "下雨", "both": "不限天气"}),
                    "difficulty": integer(15, 100), "chance": integer(1, 100), "price": PRICE,

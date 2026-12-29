@@ -69,9 +69,14 @@ function listenAccount() {
     catch (err) { errorAt("account-error",err.message); }
   };
 }
+const searchTerms = {
+  npc:"村民 角色 送礼 礼物 喜好 日程 双胞胎 夫妻 好友 亲属",
+  item:"道具 礼物 鱼店 商店 商铺 杂货店", shop:"买卖 价格 商店 鱼店 威利 杂货店 皮埃尔 库存",
+  fish:"鱼类 鱼种 鱼竿 海钓", dialogue:"对话 聊天", mail:"寄信 邮件", event:"过场 动画 选择 分支"
+};
 function renderModules() {
   const query = $("module-query").value.trim().toLowerCase();
-  const matches = app.data.modules.filter(m => [m.id,m.title,m.scope,...m.monsters].join(" ").toLowerCase().includes(query));
+  const matches = app.data.modules.filter(m => [m.id,m.title,m.scope,searchTerms[m.id],...m.monsters].join(" ").toLowerCase().includes(query));
   const localOnly = app.data.modules.filter(m => m.available === false).length;
   $("module-count").textContent = (localOnly ?
     "托管版可用 " + (app.data.modules.length - localOnly) + " 个模块，另有 " + localOnly + " 个模块需要在本地提供 DLL。" :

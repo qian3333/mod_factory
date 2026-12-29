@@ -96,7 +96,7 @@ def proposal(state, edit, changes):
     summary = {"changes": changes, "diff": preview,
                "affected": [n.key for n in nodes if n.key in affected],
                "reuse": [n.key for n in nodes if n.key not in affected],
-               "author": [n.key for n in nodes if n.key in affected and not hasattr(n.module, "compile")]}
+               "author": []}  # 兼容旧版工作台的预览格式，已确认的任务全部在本地编译。
     return plan, nodes, summary
 
 

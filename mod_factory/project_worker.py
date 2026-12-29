@@ -1,7 +1,6 @@
 """在独立进程中执行一次项目规划或模块尝试。"""
 import json
 import sys
-import time
 from pathlib import Path
 
 from .content import check_candidate
@@ -10,24 +9,18 @@ from .gameplay_conditions import Target
 from .intent import PROJECT_PRICE_FIELDS, check_project_prices
 from .modules import MODULES, item, recipe
 from .modules.world import map_asset_errors, map_planning_context, map_point_errors
-from .project_plan import checked_assignments, contract, needs_dll
-from .project_story import GROUP_LABELS
+from .project_pause import PauseSignal, RequestPaused
+from .project_plan import checked_assignments, contract, needs_dll, normalize_project_plan, prefer_uploaded_icon
+from .project_story import GROUP_LABELS, npc_request_issues
 from .relations import identity_issues, validate_links
-from .provider import ChatProvider, ProviderError, retry_delay
+from .staged_planning import needs_stages, plan_stages
+from .provider import ChatProvider, ProviderError
 from .paths import knowledge_mode
 from .runner import GameplayAudit, Run, RunError, blocking_question, interpret, json_text, review_guidance, sha256, write_json
 
 
 class ProjectProvider(ChatProvider):
-    def complete(self, system, context):
-        try:
-            return super().complete(system, context)
-        except ProviderError as error:
-            delay = retry_delay(error.retry_after)
-            if error.kind != "temporary" or delay > 5:
-                raise
-            time.sleep(delay)
-        return super().complete(system, context)
+    retry_network = True
 
 
 class Planner:
@@ -75,7 +68,13 @@ def planning_maps(job):
 
 
 def plan_project(job, directory, provider):
-    run = Run(directory, provider, job["retries"], Planner)
+    # 只在当前项目的同一版规划内复用，素材、模型或知识模式变化时重新请求。
+    scope = None
+    if "revision" in job:
+        scope = (job["revision"], job["assets"], knowledge_mode(), provider.model, provider.url)
+        if getattr(provider, "disable_thinking", False):
+            scope += ("thinking_disabled",)
+    run = Run(directory, provider, job["retries"], Planner, resume_scope=scope)
     request = job["request"]
     inputs = {"request": request, "assets": list(job["assets"]), "group_kinds": GROUP_LABELS, "answers": job.get("answers", [])}
     available = MODULES
@@ -84,7 +83,7 @@ def plan_project(job, directory, provider):
         inputs["unavailable_modules"] = {k: "此模块依赖 DLL，仅本地工作台支持。请标记为未覆盖。"
                                          for k in MODULES if k not in available}
     intent = interpret(run, request, available, inputs, directory)
-    evidence = review_guidance(directory, request, intent["goals"], run, constraints=intent["requirements"],
+    evidence = review_guidance(directory, request, intent["goals"], run, modules=available, constraints=intent["requirements"],
                                context={"answers": inputs["answers"]})
     question = blocking_question(evidence)
     if question:
@@ -104,7 +103,9 @@ def plan_project(job, directory, provider):
             question = result["question"]
             return [] if isinstance(question, str) and 0 < len(question.strip()) <= 500 else ["请写明需要补充的问题。"]
         try:
+            normalize_project_plan(result, evidence)
             nodes = checked_assignments(result, request, job["mod_id"])
+            prefer_uploaded_icon(result["tasks"], job["assets"], request)
         except (ValueError, KeyError, TypeError) as error:
             return [str(error)]
         if any(node.module.KEY not in available for node in nodes):
@@ -124,9 +125,9 @@ def plan_project(job, directory, provider):
                                       {t.key: t.goals for t in targets})
         quotes = {t.key: [g["quote"] for g in evidence["goals"] if g["id"] in t.goals] for t in targets}
         errors.extend(identity_issues(nodes, quotes))
-        if errors:
-            return errors
-        errors = audit.validate(targets, uncovered, result.get("groups", ())) + planned_map_errors(nodes, maps)
+        errors.extend(npc_request_issues(nodes, result.get("groups", ()), request))
+        errors.extend(audit.validate(targets, uncovered, result.get("groups", ())))
+        errors.extend(planned_map_errors(nodes, maps))
         if errors:
             return errors
         source_report, errors = setting_sources.build_report(targets, facts, audit.summary())
@@ -137,11 +138,15 @@ def plan_project(job, directory, provider):
     active = [g for g in evidence["goals"] if g["decision"] in ("accept", "skill_only")]
     chosen = {g["module"]: available[g["module"]] for g in active}
     maps = planning_maps(job) if {"map", "dungeon"} & chosen.keys() else {}
-    skills = dict.fromkeys(n for m in chosen.values() for n in m.CORE_SKILLS)
-    skills.update((s["id"], None) for s in guidance.skill_matches(active))
-    proposal = run.ask("project-plan", {**inputs, "intent": routed, "gameplay_conditions": audit.expectations(),
-                       **({"map_tiles": maps} if maps else {}),
-                       "modules": {k: contract(m) for k, m in chosen.items()}}, issues, skills, evidence=evidence)
+    context = {**inputs, "intent": routed, "gameplay_conditions": audit.expectations(),
+               **({"map_tiles": maps} if maps else {})}
+    if needs_stages(active):
+        proposal = plan_stages(run, context, chosen, evidence, job["mod_id"], issues)
+    else:
+        skills = dict.fromkeys(n for m in chosen.values() for n in m.CORE_SKILLS)
+        skills.update((s["id"], None) for s in guidance.skill_matches(active))
+        proposal = run.ask("project-plan", {**context, "modules": {k: contract(m) for k, m in chosen.items()}},
+                           issues, skills, evidence=evidence)
     if "question" in proposal:
         audit.awaiting_plan()
     else:
@@ -211,7 +216,7 @@ def location_errors(job, node, nodes):
     return []
 
 
-def build_fragment(job, directory, provider):
+def build_fragment(job, directory, provider=None):
     nodes = checked_assignments(job["plan"], job["request"], job["mod_id"])
     node = next(n for n in nodes if n.key == job["task"])
     module, spec, pack = node.module, node.spec, node.pack
@@ -224,10 +229,9 @@ def build_fragment(job, directory, provider):
         evidence = job["guidance"]
         if knowledge_mode() == "skills-only" and any(g.get("sources") for g in evidence["goals"]):
             return {"status": "waiting_input", "message": "此任务的旧方案引用了 Wiki 原文。请在仅使用 Skill 的模式下按原需求新建项目。"}
-        skills.extend(s["id"] for s in guidance.skill_matches(evidence["goals"]))
         write_json(directory / "wiki.json", evidence)
     else:
-        # 手工或旧分工已经确定模块和方案。保留候选供审查，补丁生成只读取既定方案和 Skill。
+        # 手工或旧分工保留资料记录。编译器只读取既定方案和已校验的素材。
         matches = [{"id": name, "reason": "由已确定的模块方案指定。"} for name in skills]
         goals = [{"quote": q, "meaning": q, "module": module.KEY, "kind": "implement", "skills": matches, "query": ""}
                  for q in node.goals]
@@ -247,20 +251,21 @@ def build_fragment(job, directory, provider):
         except ValueError as error:
             return {"status": "waiting_input", "message": f"{alias} ({slot}): {error}"}
         assets[path] = data
-    if hasattr(module, "compile"):
+    if hasattr(module, "ASSETS"):
         inputs = {module.ASSETS[slot].filename: assets[path] for slot, path in node.asset_paths().items()}
         errors = module.validate_assets(spec, inputs) or location_errors(job, node, nodes)
         if errors:
             return {"status": "waiting_input", "message": " ".join(errors)}
-        candidate = module.compile(spec, pack)
+    if provider is None:
+        candidate = node.compile()
     else:
         context = {"identity": pack, module.PLAN_KEY: spec, **module.PLAN_CONTEXT}
         if module is recipe and spec["output_id"] not in recipe.OBJECTS:
             context["project_output"] = spec["output_id"]
+        skills.extend(s["id"] for s in guidance.skill_matches(evidence["goals"]))
         run = Run(directory, provider, job["retries"], module)
         candidate = run.ask("author", context, lambda result: check_candidate(module, result, spec, pack),
-                            dict.fromkeys(["content-patcher", *skills]),
-                            evidence=evidence)
+                            dict.fromkeys(["content-patcher", *skills]), evidence=evidence)
     issues = check_candidate(module, candidate, spec, pack)
     if issues:
         raise RunError(" ".join(issues))
@@ -288,11 +293,17 @@ def main():
     directory = Path(job["directory"])
     provider = None
     try:
-        provider = ProjectProvider(**job["provider"]) if job.get("provider") else None
         if "task" in job:
+            if job.get("provider") and "account_scope" not in job:
+                provider = ProjectProvider(**job["provider"])
             result = build_fragment(job, directory, provider)
         else:
+            provider = ProjectProvider(**job["provider"])
+            if "pause_token" in job:
+                provider.pause_check = PauseSignal(job["root"], job["pause_token"]).check
             result = {"status": "succeeded", "plan": plan_project(job, directory, provider)}
+    except RequestPaused as error:
+        result = {"status": "paused", "message": str(error)}
     except ProviderError as error:
         result = {"status": "failed", **error.failure()}
     except OSError as error:

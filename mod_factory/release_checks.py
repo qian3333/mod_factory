@@ -6,8 +6,13 @@ from hashlib import sha256
 from zipfile import BadZipFile, ZipFile
 
 from .content import FORMAT, same_value
-from .modules.skin import TARGETS as SKINS
+from .modules.skin import SPRITES
 from .provider import strict_json
+
+
+# 按游戏字段独立核对类别，避免生成器映射错误时检查器也沿用同一错误。
+ITEM_CATEGORIES = {"material": 0, "gem": -2, "fish": -4, "mineral": -12, "artisan": -26,
+                   "vegetable": -75, "fruit": -79, "flower": -80}
 
 
 class Archive:
@@ -68,6 +73,9 @@ class Archive:
     def stock(self, key, shop, item_id, price):
         row = self.entry("Shops", key, shop, "Items")
         self.expect("商品 ID", row["ItemId"], "(O)" + item_id)
+        self.one("同店同商品库存", (entry for (table, path, _), entries in self.rows.items()
+                                      if table == "Data/Shops" and path == (shop, "Items")
+                                      for entry in entries if entry.get("ItemId") == row["ItemId"]))
         self.expect("买价", row["Price"], price)
         return row
 
@@ -76,6 +84,24 @@ class Archive:
         self.expect("显示名称", obj["DisplayName"], spec["name"])
         self.expect("出货价", obj["Price"], spec["price" if fish else "sell_price"])
         self.expect("贴图路径", self.load(obj["Texture"]), icon)
+        if not fish:
+            self.expect("物品食用值", obj["Edibility"], spec["edibility"])
+            self.expect("物品类别", obj["Category"], ITEM_CATEGORIES[spec.get("category", "material")])
+            for option, field in (("giftable", "CanBeGivenAsGift"), ("trashable", "CanBeTrashed")):
+                self.expect(field + " 是否指定", field in obj, option in spec)
+                if option in spec:
+                    self.expect(field, obj[field], spec[option])
+            if spec.get("category") != "fish":
+                self.expect("物品类型", obj["Type"], "Basic")
+        if fish or spec.get("category") == "fish":
+            self.expect("鱼类物品类型", obj["Type"], "Fish")
+            if not fish:
+                self.expect("鱼类物品不添加钓获规则", ("Data/Fish", (), key) in self.rows, False)
+                self.expect("鱼类物品不添加钓获地点", any(
+                    entry.get("ItemId") == "(O)" + key
+                    for (table, path, _), entries in self.rows.items()
+                    if table == "Data/Locations" and path[-1:] == ("Fish",)
+                    for entry in entries), False)
         if fish:
             self.expect("鱼种分类", obj["Category"], -4)
             fields = self.entry("Fish", key).split("/")
@@ -98,6 +124,49 @@ class Archive:
         self.expect("地点条目 ID", row["ItemId"], "(O)" + item_id)
         self.expect("出现季节", row["Season"], spec["season"])
         self.expect("出现概率", row["Chance"], spec["chance"] / 100)
+
+    def ingredients(self, text, expected):
+        tokens = text.split()
+        self.expect("配方材料字段数", len(tokens), 2 * len(expected))
+        pairs = sorted(zip(tokens[::2], tokens[1::2]))
+        self.expect("配方材料与数量", pairs, sorted((item, str(count)) for item, count in expected))
+
+    def recipe(self, key, spec):
+        parts = self.entry("CraftingRecipes", key).split("/")
+        self.expect("配方字段数", len(parts), 6)
+        ingredients, location, output, big_craftable, unlock, name = parts
+        self.ingredients(ingredients, spec["ingredients"].items())
+        self.expect("配方制作地点", location, "Home")
+        self.expect("配方产物与产量", output.split(), [spec["output_id"], str(spec["output_count"])])
+        self.expect("配方大型物件标记", big_craftable, "false")
+        rule = spec["unlock"]
+        expected = ["default"] if rule["type"] == "default" else ["s", rule["skill"], str(rule["level"])]
+        self.expect("配方解锁条件", unlock.split(), expected)
+        self.expect("配方名称", name, spec["name"])
+
+    def cooking(self, key, spec):
+        parts = self.entry("CookingRecipes", key).split("/")
+        self.expect("烹饪配方字段数", len(parts), 5)
+        ingredients, placeholder, output, unlock, name = parts
+        self.ingredients(ingredients, [(spec["input_1"], spec["count_1"]), (spec["input_2"], spec["count_2"])])
+        self.expect("烹饪配方占位字段", placeholder.split(), ["1", "1"])
+        product = [spec["output_id"]]
+        if "servings" in spec:
+            product.append(str(spec["servings"]))
+        self.expect("烹饪配方产物与份数", output.split(), product)
+        rule = ["s", "Farming", str(spec["farming_level"])] if "farming_level" in spec else ["default"]
+        self.expect("烹饪配方解锁条件", unlock.split(), rule)
+        self.expect("烹饪配方名称", name, spec["name"])
+
+    def skin(self, target_id, icon):
+        # 从原版物品序号计算位置，独立于补丁生成器的目标区域表。
+        row, column = divmod(SPRITES[target_id][1], 24)
+        area = {"X": column * 16, "Y": row * 16, "Width": 16, "Height": 16}
+        edit = self.one("替换贴图", (p for p in self.changes if p["Target"] == "Maps/springobjects"
+                                  and same_value(p.get("ToArea"), area)))
+        self.expect("贴图操作", edit["Action"], "EditImage")
+        self.expect("贴图替换模式", edit.get("PatchMode"), "Replace")
+        self.expect("贴图文件", edit["FromFile"], icon)
 
     def encounter(self, key, spec):
         ftm = self.read("content.json", "FTM")
@@ -140,31 +209,83 @@ class Archive:
 
     def quest(self, key, spec):
         fields = self.entry("Quests", key).split("/")
-        self.expect("任务奖励", fields[6], str(spec["reward"]))
+        self.expect("任务字段数", len(fields), 10)
         kind = spec.get("kind", "delivery")
+        types = {"delivery": "ItemDelivery", "visit": "Location", "lost": "LostItem", "slay": "Monster"}
+        self.expect("任务类型", fields[0], types[kind])
+        self.expect("任务标题、说明和目标", fields[1:4], [spec["name"], spec["description"], spec["objective"]])
         target = fields[4].split()
         if kind == "slay":
-            self.expect("讨伐目标", target[:2], [spec["monster"], str(spec["count"])])
+            recipients = [spec["npc"]] if "npc" in spec else []
+            self.expect("讨伐目标", target, [spec["monster"], str(spec["count"]), *recipients])
         elif kind == "visit":
             self.expect("访问地点", fields[4], spec["destination"])
+        elif kind == "lost":
+            self.expect("失物归还对象和地点", target, [spec["npc"], "(O)" + spec["item_id"],
+                        spec["destination"], str(spec["find_x"]), str(spec["find_y"])])
         else:
-            self.expect("交付对象", target[:2], [spec["npc"], "(O)" + spec["item_id"]])
+            self.expect("交付对象、物品和数量", target, [spec["npc"], "(O)" + spec["item_id"], str(spec["count"])])
+        successors = ([spec["next_quest"]] if "next_quest" in spec
+                      else [q["quest"] for q in spec.get("next_quests", ())])
+        self.expect("后续任务", fields[5].split(), successors or ["-1"])
+        self.expect("任务奖励", fields[6], str(spec["reward"]))
+        thanks, action, command = fields[9].partition("#$action ")
+        self.expect("任务致谢", thanks, spec.get("thanks", ""))
+        self.expect("任务奖励寄信动作", bool(action), "reward_item" in spec)
         if "reward_item" in spec:
-            self.mail_item(key + "_reward", spec["reward_item"], spec.get("reward_count", 1))
-        if "next_quest" in spec:
-            self.expect("后续任务", spec["next_quest"] in fields[5].split(), True)
+            reward = key + "_reward"
+            self.expect("任务奖励信和送达日期", command.split(), ["AddMail", "Current", reward, "tomorrow"])
+            self.mail_item(reward, spec["reward_item"], spec.get("reward_count", 1), thanks, spec["name"])
+        if spec.get("offer", "letter") == "letter":
+            self.quest_letter(key, spec)
 
-    def mail_item(self, key, item_id, count):
-        self.expect("附件", f"%item id (O){item_id} {count} %%" in self.entry("mail", key), True)
+    def quest_letter(self, key, spec):
+        attachment = self.attachment(key, spec["description"], spec["name"])
+        self.expect("任务信引用", attachment, ["quest", key, "%%"])
+        trigger = self.entry("TriggerActions", key)
+        self.expect("任务信触发时机", trigger["Trigger"], "DayEnding")
+        self.expect("任务信发送动作", trigger["Actions"], [f"AddMail Current {key} tomorrow"])
+        conditions = []
+        if "season" in spec:
+            conditions.append(f"SEASON_DAY {spec['season']} {spec['day']}")
+        if "after_choice" in spec:
+            conditions.append("PLAYER_HAS_MAIL Current " + spec["after_choice"])
+        for field in ("after_event", "after_inspection"):
+            if field in spec:
+                conditions.append("PLAYER_HAS_SEEN_EVENT Current " + spec[field])
+        self.expect("任务信发送条件", sorted(q.strip() for q in trigger["Condition"].split(",")), sorted(conditions))
+
+    def attachment(self, key, text, title):
+        body, _, name = self.entry("mail", key).partition("[#]")
+        self.expect("信件标题", name, title)
+        letter, _, attachment = body.partition("%item ")
+        self.expect("信件正文", letter, text)
+        return attachment.split()
+
+    def mail_item(self, key, item_id, count, text, title):
+        self.expect("附件物品和数量", self.attachment(key, text, title), ["id", "(O)" + item_id, str(count), "%%"])
 
     def npc(self, key, spec):
         actor = self.entry("Characters", key)
         self.expect("角色名称", actor["DisplayName"], spec["name"])
+        self.expect("生日季节", actor.get("BirthSeason"), spec["birth_season"])
+        self.expect("生日日期", actor.get("BirthDay"), spec["birth_day"])
+        if "gender" in spec:
+            self.expect("角色性别", actor.get("Gender"), spec["gender"])
         home = actor["Home"][0]
         self.expect("住所地图", home["Location"], spec.get("home_location", "BusStop"))
         self.expect("住所坐标", home["Tile"], {"X": spec["home_x"], "Y": spec["home_y"]})
         dialogue = self.read(self.load("Characters/Dialogue/" + key))
         self.expect("见面台词", dialogue["Introduction"], spec["greeting"])
+        self.expect("是否登记礼物偏好", ("Data/NPCGiftTastes", (), key) in self.rows, "gifts" in spec)
+        if "gifts" in spec:
+            # 每档先写通用回应，再写物品 ID。独立核对游戏字段顺序，保留重复项以检出多写的物品。
+            parts = self.entry("NPCGiftTastes", key).split("/")
+            self.expect("礼物偏好字段数", len(parts), 11)
+            self.expect("礼物偏好末尾空字段", parts[-1], "")
+            for index, taste in ((1, "love"), (3, "like"), (5, "dislike"), (7, "hate"), (9, "neutral")):
+                wanted = sorted(g["item_id"] for g in spec["gifts"] if g["taste"] == taste)
+                self.expect("礼物偏好 " + taste, sorted(parts[index].split()), wanted)
         for gift in spec.get("gifts", ()):
             self.expect("收礼回应", dialogue["AcceptGift_(O)" + gift["item_id"]], gift["response"])
         routes = self.read(self.load("Characters/schedules/" + key))
@@ -204,14 +325,10 @@ class Archive:
             if "start" in spec:
                 wanted.add(f"TIME {spec['start']} {spec['end']}")
             self.expect("上架条件", sorted(conditions), sorted(wanted))
-        elif module in ("recipe", "cooking"):
-            if module == "recipe":
-                parts = self.entry("CraftingRecipes", pack["recipe_id"]).split("/")
-                self.expect("配方产量", int(parts[2].split()[1]), spec["output_count"])
-            else:
-                parts = self.entry("CookingRecipes", key).split("/")
-                self.expect("食材", sorted(parts[0].split()[::2]), sorted((spec["input_1"], spec["input_2"])))
-            self.expect("产物 ID", parts[2].split()[0], spec["output_id"])
+        elif module == "recipe":
+            self.recipe(pack["recipe_id"], spec)
+        elif module == "cooking":
+            self.cooking(key, spec)
         elif module in ("machine", "automation"):
             rule = self.entry("Machines", key, spec.get("machine_id", "(BC)12"), "OutputRules")
             self.expect("加工原料", rule["Triggers"][0]["RequiredItemId"], "(O)" + spec["input_id"])
@@ -226,7 +343,10 @@ class Archive:
         elif module == "quest":
             self.quest(key, spec)
         elif module == "mail":
-            self.mail_item(key, spec["item_id"], spec["count"])
+            if "item_id" in spec:
+                self.mail_item(key, spec["item_id"], spec["count"], spec["letter"], spec["name"])
+            else:
+                self.expect("无附件信件", self.entry("mail", key), f"{spec['letter']}[#]{spec['name']}")
         elif module == "npc":
             self.npc(key, spec)
         elif module in ("event", "festival", "minigame"):
@@ -269,10 +389,7 @@ class Archive:
         elif module == "portrait":
             self.expect("头像文件", self.load("Portraits/" + spec["npc"]), assets["portrait"])
         elif module == "skin":
-            target = SKINS[spec["target_id"]]
-            edit = self.one("替换贴图", (p for p in self.changes if p["Target"] == target["target"]
-                                      and p.get("ToArea") == target["area"]))
-            self.expect("贴图文件", edit["FromFile"], pack["icon"])
+            self.skin(spec["target_id"], pack["icon"])
         elif module == "music":
             self.entry("AudioChanges", key)
             self.expect("音乐地点", any(p.get("Fields", {}).get(spec["location"], {}).get("MusicDefault") == key

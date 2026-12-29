@@ -56,6 +56,11 @@ def project_options(parser):
         op.add_argument("--project", type=Path, required=True, help="项目目录。新建时使用新路径。")
         if name in ("new", "resume"):
             api_options(op)
+            # 先区分命令行参数和环境变量。只有前者能启用旧版补丁生成流程。
+            op.set_defaults(base_url=None, model=None)
+            op.add_argument("--local-compile", action="store_true",
+                            help="强制在本地编译补丁。默认使用本地编译。若同时指定 --base-url 和 --model，"
+                                 "省略此选项会额外调用模型生成物品、制作配方和换肤补丁，可能产生费用。")
             op.add_argument("--task-timeout", type=int, default=600, help="每次规划或任务尝试的最长秒数。")
             op.add_argument("--plan", type=Path, help="使用本地分工 JSON，跳过模型规划。")
         if name == "new":
@@ -142,7 +147,14 @@ def parse_args(argv):
     for flag in sorted({module.MANUAL_CHECK for module in MODULES.values()}):
         record.add_argument(f"--{flag}", choices=("passed", "failed", "pending"))
     record.add_argument("--note", default="")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "project" and args.operation in ("new", "resume"):
+        args.model_author = not args.local_compile and all(v and v.strip() for v in (args.base_url, args.model))
+        if args.base_url is None:
+            args.base_url = os.getenv("MOD_FACTORY_BASE_URL")
+        if args.model is None:
+            args.model = os.getenv("MOD_FACTORY_MODEL")
+    return args
 
 
 def read_model_config(path=None):
@@ -175,7 +187,8 @@ def configured_provider(args, *, interactive=True, config_path=None):
     api_key = endpoint_key(url, config, explicit_url=explicit)
     if api_key is None and interactive and sys.stdin.isatty():
         api_key = getpass.getpass("API Key（本地无鉴权服务可留空）: ")
-    return ChatProvider(url, model, api_key, args.timeout)
+    return ChatProvider(url, model, api_key, args.timeout,
+                        disable_thinking=os.getenv("MOD_FACTORY_DEEPSEEK_THINKING") == "disabled")
 
 
 def revise_input(args):

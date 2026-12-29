@@ -53,6 +53,16 @@ def price_receipt(price):
     return {"quote": quote, **({"value": value} if has_number(value, quote) else {})}
 
 
+def linked_stock(intent, facts, producer, quote, shop, goal):
+    """显式引用和商店都匹配时，由上架任务负责。前轮提到同一商店不再另建库存。"""
+    consumers = {r["consumer"] for r in intent.get("relations", ())
+                 if r["producer"] == producer and r["field"] == "item_id"
+                 and (quote in r["quote"] or r["quote"] in quote or r["quote"] in goal)}
+    return any(f["goal"] in consumers and f["module"] == "shop" and f["field"] == "shop"
+               and f.get("value") == shop and (quote in f["quote"] or f["quote"] in quote or f["quote"] in goal)
+               for f in facts)
+
+
 def routed_facts(intent, review, prices=None, *, enforce=False):
     """Wiki 改选模块后，只转交新模块能表达的字段。价格沿用最终复核结果。"""
     goals = {g["id"]: g for g in review["goals"] if g["kind"] == "implement"}
@@ -70,8 +80,11 @@ def routed_facts(intent, review, prices=None, *, enforce=False):
         for field, quote in possible_fields(goal["module"], goal["quote"]):
             matched = [f for f in facts if f["goal"] == goal_id and f["field"] == field and
                        (f["quote"] in quote or quote in f["quote"])]
-            direct = direct_value(field, quote) if enforce else {}
+            direct = direct_value(field, quote, goal=goal["quote"]) if enforce else {}
             if not matched:
+                if (field == "shop_id" and direct.get("value")
+                        and linked_stock(intent, facts, goal_id, quote, direct["value"], goal["quote"])):
+                    continue
                 facts.append({"goal": goal_id, "module": goal["module"], "field": field, "quote": quote, **direct})
             elif direct and len(matched) == 1 and "value" not in matched[0]:
                 matched[0].update(quote=quote, **direct)

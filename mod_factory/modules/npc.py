@@ -27,7 +27,7 @@ ROUTE_STOPS = {
     "BusStop 22 5": "公交站驻点", "Town 47 87": "镇南", "Town 73 54": "镇东",
     "Beach 13 39": "海滩西侧", "Beach 30 34": "海滩东侧",
 }
-TIMING = optional(enum(("depart", "arrive")), "time 默认是出发时刻。指定到达时刻时用 arrive。")
+TIMING = optional(enum(("depart", "arrive")), "每站填目的地。time 默认表示向该站出发的时刻。指定到达时用 arrive。不要另加出发地站点。")
 ROUTE_POINT = {"time": integer(610, 2550), "timing": TIMING, "stop": enum(ROUTE_STOPS),
                "facing": {**integer(0, 3), "description": "0 上、1 右、2 下、3 左。"}}
 ROUTE_FIELDS = {

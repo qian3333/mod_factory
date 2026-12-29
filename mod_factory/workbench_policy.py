@@ -12,7 +12,12 @@ class Busy(ValueError):
 
 def preferences(root):
     path = root / "workbench.json"
-    return read_json(path) if path.is_file() else {"generate_missing": False, "sources": {}}
+    pref = read_json(path) if path.is_file() else {"generate_missing": False, "sources": {}}
+    # 旧预览列出了需要模型编写补丁的任务。升级后只更新费用提示，确认时仍核对全部差异。
+    edit = pref.get("edit")
+    if edit and "author" in edit:
+        edit["author"] = []
+    return pref
 
 
 def version(state, pref, usage):
@@ -44,6 +49,8 @@ def actions(state, pref, missing, active):
     if state["plan"] is None:
         if state["planner"]["status"] == "waiting_input":
             return [*available, "answer"]
+        if state["planner"]["status"] in ("failed", "interrupted", "paused"):
+            return [*available, "resume", "replan"]
         return [*available, "resume"]
     available += ["assets", "replan"]
     if state["status"] == "awaiting_confirmation":
@@ -79,11 +86,15 @@ def check(action, body, detail):
     if action not in detail["allowed_actions"] or action == "download":
         raise Busy("当前阶段不能执行此操作。请刷新项目。")
     fields = {"assets": {"files", "replace"}, "replan": {"request"}, "generate": {"aliases"},
+              "service": {"fast_retry"},
               "revise": {"text"}, "restore": {"number"},
               "retry": {"task"}, "answer": {"text"}, "preference": {"generate_missing"},
               "limits": {"limits", "prices"}, "organize": {"favorite", "archived"}}
     if body.keys() - {"operation_id", "expected_version"} - fields.get(action, set()):
         raise ValueError("操作包含无效字段。")
+    if action == "service" and "fast_retry" in body and (
+            body["fast_retry"] is not True or not detail.get("can_fast_retry")):
+        raise ValueError("当前步骤不支持关闭思考后重试。请使用普通恢复。")
     if action == "limits":
         limits(body.get("limits"))
     if action == "organize":

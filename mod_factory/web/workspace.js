@@ -13,12 +13,14 @@ function draft() {
     const text = $("request").value;
     const value = {id:app.draftId, text, files:app.files, sample:app.sample?.id, auto:$("auto").checked,
       review:$("review").checked, revision:app.revision, submitted:app.submitted, updated:Date.now()/1000};
-    if (text || app.files.length || app.submitted) {
+    const useful = app.turns.some(t => ["clarify","ready"].includes(t.decision));
+    if (text || app.files.length || (app.submitted && useful)) {
       draftStorage().setItem(entry(app.draftId),JSON.stringify(value));
       sessionStorage.setItem(prefix()+"current",app.draftId);
     } else {
       draftStorage().removeItem(entry(app.draftId));
-      sessionStorage.removeItem(prefix()+"current");
+      if (app.submitted) sessionStorage.setItem(prefix()+"current",app.draftId);
+      else sessionStorage.removeItem(prefix()+"current");
     }
     return true;
   } catch {
@@ -50,7 +52,7 @@ function renderDrafts() {
     when(r.updated) + '</small></button>').join("");
 }
 async function refreshDrafts(epoch) {
-  const rows = await api("drafts");
+  const rows = await api("drafts/active");
   if (epoch !== app.epoch) return;
   app.data.drafts = rows;
   renderDrafts();

@@ -21,10 +21,13 @@ function value(row, side) {
   if (typeof data === "object") return esc(JSON.stringify(data,null,2));
   return esc(data) + (["price","shop_price","sell_price"].includes(row.field) ? " 金" : "");
 }
+const mapLabels = {gate:"入口地图",gate_x:"入口横坐标",gate_y:"入口纵坐标",
+  arrive_x:"到达点横坐标",arrive_y:"到达点纵坐标",exit_x:"出口横坐标",exit_y:"出口纵坐标",
+  return_x:"返回点横坐标",return_y:"返回点纵坐标"};
 function differences(rows, left, right) {
   if (!rows.length) return "<p>方案字段和素材相同。</p>";
   return '<div class="differences">' + rows.map(row =>
-    '<div class="change"><strong>' + esc(row.name) + ' · ' + esc(row.label) + '</strong>' +
+    '<div class="change"><strong>' + esc(row.name) + ' · ' + esc(mapLabels[row.field] || row.label) + '</strong>' +
     '<small>' + esc(row.task) + ' / ' + esc(row.field) + '</small>' +
     '<div class="change-pair"><div><small>' + esc(left) + '</small><pre>' + value(row,"before") +
     '</pre></div><div><small>' + esc(right) + '</small><pre>' + value(row,"after") +

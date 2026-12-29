@@ -50,9 +50,19 @@ def calendar_errors(plan):
     return []
 
 
+def mail_errors(plan):
+    errors = calendar_errors(plan)
+    if ("friend" in plan) != ("hearts" in plan):
+        errors.append("好友和心级须同时指定。")
+    if ("item_id" in plan) != ("count" in plan):
+        errors.append("有附件时须同时填写 item_id 和 count。无附件时省略这两个字段。")
+    return errors
+
+
 def mail_patches(plan, pack):
     key = pack["entry_id"]
-    message = f"{plan['letter']}%item id (O){plan['item_id']} {plan['count']} %%[#]{plan['name']}"
+    attachment = f"%item id (O){plan['item_id']} {plan['count']} %%" if "item_id" in plan else ""
+    message = f"{plan['letter']}{attachment}[#]{plan['name']}"
     query = offer_conditions(plan)
     if "friend" in plan:
         query.append(f"PLAYER_FRIENDSHIP_POINTS Current {plan['friend']} {250 * plan['hearts']}")
@@ -189,13 +199,14 @@ STORY_MODULES = (
                   scene_patches, {**SCENE_EXAMPLE, "season": "Summer", "day": 5, "start": 900, "end": 1400, "reward": 50},
                   "夏季第 5 天 9 至 14 点在公交站举办小活动，提示一个宁静的早晨并发放 50 金币。",
                   WIKI + "Event_data", {"event-data": 0}, validate=scene_errors),
-    DefinedModule("mail", "信件", "在指定日期或满足剧情进度后于次晨送达附件信，可指定好友和好感门槛。",
-                  {**GATES, **{k: optional(v) for k, v in MAIL_DATES.items()}, **DELIVERY, "letter": sentence(320), "friend": optional(enum(VILLAGERS)),
+    DefinedModule("mail", "信件", "在指定日期或满足剧情进度后的次晨送达信件。可附带物品，也可设置好感门槛。",
+                  {**GATES, **{k: optional(v) for k, v in {**MAIL_DATES, **DELIVERY}.items()},
+                   "letter": sentence(320), "friend": optional(enum(VILLAGERS)),
                    "hearts": optional(integer(0, 10))}, mail_patches,
                   {"season": "Spring", "day": 2, "item_id": "388", "count": 5, "letter": "给你留了一些木材。"},
                   "春季第 2 天睡觉后寄出一封信，写给你留了一些木材，附 5 个木材。", WIKI + "Mail_data",
-                  {"mail-data": 0, "triggers": 1}, validate=lambda p: calendar_errors(p) + (["好友和心级须同时指定。"] if ("friend" in p) != ("hearts" in p) else [])),
-    QuestModule("quest", "任务", "支持交付、到访、寻找并归还失物、讨伐原版怪物。可按进度发放，也可在完成后同时发放多项委托。",
+                  {"mail-data": 0, "triggers": 1}, validate=mail_errors),
+    QuestModule("quest", "任务", "支持交付、到访、失物归还、讨伐。含发放委托的信件、金币和交付次日的物品谢礼。支持多项后续任务。",
                   {**GATES, **{k: optional(v) for k, v in {**MAIL_DATES, **DELIVERY}.items()},
                    "npc": optional(enum(VILLAGERS)), "objective": sentence(120), "thanks": optional(sentence(180)),
                    "kind": optional(enum(("delivery", "visit", "slay", "lost"))), "destination": optional(enum(TOWNS)),

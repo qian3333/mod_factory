@@ -17,6 +17,7 @@ from .modules import MODULES, item
 from .modules.defined import Asset
 from .modules.runtime_content import merge_ftm_bundle
 from .project_plan import checked_assignments, contract
+from .provider import supports_fast_retry
 from .relations import identity_issues, resolved_links
 from .release_checks import verify_archive
 from .runner import RunError, checked_zip_digest, json_text, read_json, replace_file, sha256, write_json
@@ -75,6 +76,8 @@ def run_worker(job, seconds):
         job = {**job, "account_scope": scope}
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOD_FACTORY_")}
         env["MOD_FACTORY_KNOWLEDGE"] = "skills-only"
+    elif "task" in job:
+        env = {k: v for k, v in os.environ.items() if k.upper() != "MOD_FACTORY_API_KEY"}
     try:
         result = subprocess.run([sys.executable, "-m", "mod_factory.project_worker"],
                                 input=json_text(job).encode("utf-8"), capture_output=True, timeout=seconds, env=env)
@@ -88,7 +91,7 @@ def run_worker(job, seconds):
         return {"status": "interrupted", "kind": "exit", "message": "工作进程未提交执行结果。"}
 
 
-def attempt(root, state, key, record, provider, seconds, node=None, guidance=None, *, checkpoint):
+def attempt(root, state, key, record, provider, seconds, node=None, guidance=None, *, checkpoint, pause_signal=None):
     history = record.setdefault("attempts", [])
     sequence = len(history) + 1
     directory = root / "attempts" / key / str(sequence)
@@ -98,7 +101,7 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
     for field in ("kind", "digest", "retry_at"):
         record.pop(field, None)
     record.update(status="running", message="")
-    stage = "plan" if node is None else ("compile" if hasattr(node.module, "compile") else "author")
+    stage = "plan" if node is None else ("author" if provider is not None else "compile")
     state["status"] = "planning" if node is None else "running"
     history.append({"directory": directory.relative_to(root).as_posix(), "status": "running",
                     "revision": state["revision"], "stage": stage})
@@ -106,6 +109,8 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
     directory.mkdir(parents=True)
     job = {k: state[k] for k in ("request", "assets", "mod_id", "retries")}
     job.update(root=str(root), directory=str(directory), provider=provider)
+    if pause_signal is not None and provider is not None:
+        job["pause_token"] = pause_signal.token
     if node is not None:
         source = state.get("wiki", {})
         job.update(task=node.key, plan=state["plan"], guidance_mode=source.get("replay_mode", source.get("mode", "saved_plan")))
@@ -113,6 +118,7 @@ def attempt(root, state, key, record, provider, seconds, node=None, guidance=Non
             job["guidance"] = for_task(guidance, node.module.KEY, node.goals, node.goal_ids, node.key)
     else:
         job["answers"] = state.get("answers", [])
+        job["revision"] = state["revision"]
     result = run_worker(job, seconds)
     if result.get("requests"):
         history[-1]["requests"] = result.pop("requests")
@@ -296,6 +302,7 @@ def check_bound_assets(root, state):
 def execute(root, state, args, provider_factory, *, checkpoint=None):
     path = checkpoint or root / "project.json"
     provider = None
+    pause_signal = getattr(args, "pause_signal", None)
 
     def model():
         nonlocal provider
@@ -305,6 +312,8 @@ def execute(root, state, args, provider_factory, *, checkpoint=None):
                             timeout=configured.timeout)
             if getattr(configured, "usage_root", None):
                 provider["usage_root"] = str(configured.usage_root)
+            if getattr(configured, "disable_thinking", False):
+                provider["disable_thinking"] = True
         return provider
 
     planner = state["planner"]
@@ -319,11 +328,16 @@ def execute(root, state, args, provider_factory, *, checkpoint=None):
     if service and "@service" in retry:
         if service.get("retry_at", 0) > time.time():
             raise ValueError("模型服务仍在退避期。请在 retry_at 指定时间后恢复。")
+        if getattr(args, "fast_retry", False):
+            current = model()
+            if not supports_fast_retry(current["base_url"], current["model"]):
+                raise ValueError("模型设置已变化。请使用普通恢复。")
         state.pop("service_error")
         if planner.get("kind") in ("configuration", "temporary", "budget"):
             retry.add("@plan")
         retry.update(k for k, r in state["tasks"].items() if r.get("kind") in ("configuration", "temporary", "budget"))
-    if "@plan" in retry and state["plan"] is not None:
+    revised = getattr(args, "revised_request", None)
+    if "@plan" in retry and (state["plan"] is not None or revised):
         if service:
             raise ValueError("请先用 @service 恢复模型服务。")
         if state["release"] or retry != {"@plan"}:
@@ -332,8 +346,8 @@ def execute(root, state, args, provider_factory, *, checkpoint=None):
         snapshot = root / "history" / f"project-r{state['revision']}.json"
         snapshot.parent.mkdir(exist_ok=True)
         write_json(snapshot, state)
-        if getattr(args, "revised_request", None):
-            state.update(request=args.revised_request, original_request=args.revised_request, answers=[])
+        if revised and revised != state["request"]:
+            state.update(request=revised, original_request=revised, answers=[])
         state.pop("confirmed_plan", None)
         if getattr(args, "review_plan", False):
             state["review_plan"] = True
@@ -371,7 +385,10 @@ def execute(root, state, args, provider_factory, *, checkpoint=None):
                 state["status"] = "failed"
                 write_json(path, state)
                 return
-            result = attempt(root, state, "planner", planner, config, args.task_timeout, checkpoint=path)
+            if "@service" in retry and getattr(args, "fast_retry", False):
+                config = {**config, "fast_retry": True}
+            result = attempt(root, state, "planner", planner, config, args.task_timeout, checkpoint=path,
+                             pause_signal=pause_signal)
             if result["status"] != "succeeded":
                 state["status"] = result["status"]
                 write_json(path, state)
@@ -504,12 +521,11 @@ def execute(root, state, args, provider_factory, *, checkpoint=None):
                 details.append(f"{alias}（{slot}，{size}{extension}）")
             record.update(status="waiting_input", message="请补交素材 " + "、".join(details))
             continue
-        compiled = hasattr(node.module, "compile")
-        if not compiled and state.get("service_error"):
-            record.update(status="blocked", message="等待模型服务恢复。")
-            continue
         config = None
-        if not compiled:
+        if getattr(args, "model_author", False) and node.module.KEY in ("item", "recipe", "skin"):
+            if state.get("service_error"):
+                record.update(status="blocked", message="等待模型服务恢复。")
+                continue
             try:
                 config = model()
             except (RunError, ValueError) as error:

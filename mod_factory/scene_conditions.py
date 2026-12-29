@@ -41,6 +41,24 @@ NEGATED = re.compile(r"(?:不要|不得|不能|不应|不许|不准|禁止|不)(
 NEGATED_ACTOR = re.compile(r"(?:别让|禁止|不许让|不让|不要让)\s*$")
 
 
+def opening_issues(spec, quotes):
+    """选择前的提问必须由指定村民说出。选项内的回答不能代替开场发言。"""
+    if not spec.get("branches"):
+        return []
+    cast = scene_cast(spec)
+    speakers = {cast.get(step_actor(step)) for step in spec.get("steps", ()) if step["kind"] == "say"}
+    errors = []
+    for quote in quotes:
+        narration = QUOTED.sub("…", quote)
+        for verb in re.finditer(r"(?:询问|问)玩家", narration):
+            required = named_speaker(narration[:verb.start()])
+            actor = required.get("actor")
+            if (actor and actor not in speakers and required.get("mode") != "silent"
+                    and "branch" not in required and not re.search(r"选(?:择)?…", narration[:verb.start()])):
+                errors.append(f"请在主线 steps 中用 say 让 {actor} 向玩家提问。question 只显示选项问题。")
+    return list(dict.fromkeys(errors))
+
+
 def named_speaker(prefix):
     negative = NEGATED.search(prefix)
     match = NAMED_SPEAKER.search(prefix[:negative.start()] if negative else prefix)

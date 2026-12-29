@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import PurePosixPath
 
-from .content import check_plan, check_text_fields, identity, plan_identity, valid_text
+from .content import FORMAT, check_plan, check_text_fields, expected_manifest, identity, plan_identity, valid_text
 from .modules import get_module, item, recipe, skin
 from .modules.npc import home_location, npc_path
 from .modules.story import quest_successors
@@ -36,7 +36,7 @@ TARGETS = {
     "skill": ("Data/TriggerActions",), "interface": (), "balance": (), "minigame": ("Data/Events/BusStop",),
 }
 LEGACY_SCOPE = {
-    "item": "登记普通物品和图标，可指定类别、食用值、能否送礼及丢弃。每个任务负责一种物品，可在已有商店以固定价格上架。",
+    "item": "每个任务登记一种物品和图标。可指定类别、食用值、能否送礼及丢弃，也可固定价上架。选择鱼类只设置物品类别。要让玩家钓到这种鱼，请使用钓鱼模块。",
     "skin": "替换目标清单中一个原版物品的 16×16 图标。",
     "recipe": "制作菜单配方。材料可选原版物品或原料类别。产物可选原版物品或引用本项目 item 任务。",
 }
@@ -90,7 +90,7 @@ def contract(module):
         "references": {field: list(dict.fromkeys(PROJECT_EXPORTS[source][0] for source in sources))
                        for field, sources in references.items()},
         "skills": module.SKILL_CANDIDATES, "dependencies": getattr(module, "dependencies", {}),
-        "manual_check": module.MANUAL_CHECK, "mode": "compiled" if defined else "author",
+        "manual_check": module.MANUAL_CHECK, "mode": "compiled",
     }
 
 
@@ -123,6 +123,13 @@ class Assignment:
         if self.module in (recipe, skin):
             return [self.module.expected_patch(self.spec, self.pack)]
         return self.module.patches(self.spec, self.pack)
+
+    def compile(self):
+        """按已校验的分工生成内容。旧版单模块命令仍使用各自的制作流程。"""
+        if hasattr(self.module, "compile"):
+            return self.module.compile(self.spec, self.pack)
+        return {"manifest": expected_manifest(self.spec, self.pack),
+                "content": {"Format": FORMAT, "Changes": self.patches()}}
 
     def asset_paths(self):
         return {slot or "icon": spec["icon"]
@@ -160,6 +167,10 @@ class Assignment:
                     yield (*base, *operation["Target"][1:])
                 if "MoveEntries" in patch and self.module.KEY not in ("machine", "automation"):
                     yield (*base, "<order>")
+            elif self.module is skin and patch["Action"] == "EditImage":
+                # 换肤目标均为原版图集上对齐的 16×16 格子。
+                area = patch["ToArea"]
+                yield (*base, str(area["X"]), str(area["Y"]))
             elif patch["Action"] == "EditMap":
                 for warp in patch.get("AddWarps", ()):
                     yield (*base, "warp", *warp.split()[:2])
@@ -212,7 +223,118 @@ def check_asset_aliases(nodes):
                                      f"{node.key}.{slot} 需要 {value}。请分配不同的素材别名。")
 
 
-def checked_assignments(plan, request, mod_id):
+def normalize_project_plan(plan, evidence):
+    """只整理模型草稿。手写方案、已确认快照和修订仍按原样校验。"""
+    tasks = plan.get("tasks") if isinstance(plan, dict) else None
+    if not isinstance(tasks, list) or len(tasks) > 100:
+        return
+    indexed = {}
+    for task in tasks:
+        if (not isinstance(task, dict) or not item.valid_key(task.get("id")) or task["id"] in indexed
+                or not isinstance(task.get("spec"), dict)):
+            return
+        indexed[task["id"]] = task
+    # 模型有时把游戏中的接取顺序写成编译依赖。只消除已有明确后续引用的反向冗余边。
+    for parent in tasks:
+        if parent.get("module") != "quest":
+            continue
+        spec = parent["spec"]
+        refs = [spec.get("next_quest")]
+        if isinstance(spec.get("next_quests"), list):
+            refs.extend(row.get("quest") for row in spec["next_quests"] if isinstance(row, dict))
+        for ref in refs:
+            if not isinstance(ref, dict) or set(ref) != {"from"} or not item.valid_key(ref["from"]):
+                continue
+            child = indexed.get(ref["from"])
+            if (child and child is not parent and child.get("module") == "quest"
+                    and child["spec"].get("offer") == "chain" and isinstance(child.get("depends_on"), list)
+                    and child["depends_on"].count(parent["id"]) == 1):
+                child["depends_on"].remove(parent["id"])
+    # 顶层显式登记的同组角色可以共同认领集体要求，仍须由每个成员声明该目标编号。
+    if isinstance(plan.get("groups"), list):
+        for group in plan["groups"]:
+            if not isinstance(group, dict) or not isinstance(group.get("members"), list):
+                continue
+            members = [indexed[k] for k in group["members"] if item.valid_key(k) and k in indexed]
+            for g in evidence["goals"]:
+                if (g.get("module") != "npc" or g.get("decision") not in ("skill_only", "accept")
+                        or not re.match(r"(?:她们|他们|两人|两位|每人|双胞胎)", g["quote"])):
+                    continue
+                owners = [m for m in members if isinstance(m.get("goal_ids"), list)
+                          and g["id"] in m["goal_ids"] and isinstance(m.get("goals"), list)]
+                if any(g["quote"] in m["goals"] for m in owners):
+                    for m in owners:
+                        if m["goals"] and not any(isinstance(q, str) and (q in g["quote"] or g["quote"] in q)
+                                                  for q in m["goals"]):
+                            m["goals"].append(g["quote"])
+    excluded = {g["id"]: g["quote"] for g in evidence["goals"] if g["decision"] == "exclude"}
+    for task in tasks:
+        ids, quotes = task.get("goal_ids"), task.get("goals")
+        spec = task["spec"]
+        # 新草稿的春季专属路线不能替换其他季节已有的默认日程。保留显式选择的原版回退。
+        if task.get("module") == "npc" and isinstance(spec.get("routes"), list):
+            keys = {row["key"] for row in spec["routes"] if isinstance(row, dict) and isinstance(row.get("key"), str)}
+            if "default" in keys and any(k.startswith("spring_") or k == "spring" for k in keys):
+                spec.setdefault("spring_fallback", "season_only")
+        # 排除项的原文留在任务约束中。goal_ids 只能指向实现目标。
+        if (isinstance(ids, list) and all(isinstance(g, str) for g in ids)
+                and len(set(ids)) == len(ids) and isinstance(quotes, list)):
+            kept = [g for g in ids if g not in excluded or excluded[g] not in quotes]
+            if kept:
+                task["goal_ids"] = kept
+            # 同一任务可能逐项摘录整句和句内的触发条件。只合并位置唯一的原话，保留全部目标编号。
+            request = evidence.get("request", "")
+            if len(quotes) > 1 and all(isinstance(q, str) and q.strip() and q in request for q in quotes):
+                task["goals"] = [q for i, q in enumerate(quotes)
+                                 if request.find(q) != request.rfind(q) or
+                                 (q not in quotes[:i] and not any(q != other and q in other for other in quotes))]
+
+        if task.get("module") != "shop":
+            continue
+        stock = task["spec"]
+        ref = stock.get("item_id")
+        if not isinstance(ref, dict) or set(ref) != {"from"} or not item.valid_key(ref["from"]):
+            continue
+        source = indexed.get(ref["from"])
+        if not source or source.get("module") not in OBJECT_SOURCES:
+            continue
+        product = source["spec"]
+        # 上架任务的显示文本可沿用商品信息。价格、来源和库存必须由规划器给出。
+        for field in ("name", "description"):
+            if field in product:
+                stock.setdefault(field, product[field])
+        if source["module"] != "item":
+            continue
+        # 两处都是同店、同价、每日不限量时，以显式引用该物品的上架任务为准。
+        # 价格或条件有冲突时不做猜测，交给写入冲突检查。
+        missing = product.get("shop_id") is None and product.get("shop_price") is None
+        duplicate = (isinstance(product.get("shop_id"), str) and product["shop_id"] == stock.get("shop")
+                     and type(product.get("shop_price")) is int and type(stock.get("price")) is int
+                     and product["shop_price"] == stock["price"] and {"stock", "day"} <= stock.keys()
+                     and stock["stock"] is None and stock["day"] is None
+                     and not {"season", "start", "end"} & stock.keys())
+        if missing or duplicate:
+            product.update(shop_id=None, shop_price=None)
+
+
+def prefer_uploaded_icon(tasks, aliases, request):
+    """只在上传别名、素材槽和玩家指定的用途都唯一时纠正新造的别名。"""
+    if (list(aliases) != ["icon"] or re.search(r"不使用|不用|不要|别用|重新画|另画|do not|don't", request, re.I)
+            or not re.search(r"随附|上传|提供的|附带|attached|uploaded", request, re.I)):
+        return
+    bindings = [t["assets"] for t in tasks if t.get("assets")]
+    if (not bindings or any(not isinstance(b, dict) or set(b) != {"icon"} or not item.valid_key(b["icon"])
+                            for b in bindings)):
+        return
+    names = {b["icon"] for b in bindings}
+    if (len(names) == 1 and next(iter(names)) not in request
+            and (len(bindings) == 1 or re.search(r"共用|同一|沿用|复用|share|same", request, re.I))):
+        for binding in bindings:
+            binding["icon"] = "icon"
+
+
+def checked_layout(plan, request, mod_id):
+    """校验分工、角色组和原文覆盖。任务字段可以在下一阶段填写。"""
     if not isinstance(plan, dict) or not {"tasks", "uncovered"} <= plan.keys() <= {"tasks", "uncovered", "groups"}:
         raise ValueError("方案须包含 tasks 和 uncovered。")
     tasks, uncovered = plan["tasks"], plan["uncovered"]
@@ -222,6 +344,7 @@ def checked_assignments(plan, request, mod_id):
         raise ValueError("方案须包含任务或明确列出未支持的目标。")
     owners = {}
     covered = set()
+    spans = {}
     peers = set()
     goal_ids = {}
 
@@ -235,23 +358,41 @@ def checked_assignments(plan, request, mod_id):
             raise ValueError(f"{owner}.goal_ids 须为非空目标编号数组，使用 g1、g2 等编号，每项只出现一次。")
         goal_ids[owner] = set(ids)
 
+    def separate_goals(left, right):
+        return bool(goal_ids.get(left) and goal_ids.get(right) and goal_ids[left].isdisjoint(goal_ids[right]))
+
     def claim_goal(quote, owner):
         if not isinstance(quote, str) or not quote.strip() or quote not in request:
             raise ValueError(f"{owner} 的目标须逐字摘自需求。")
         if quote in owners:
             if all(frozenset((previous, owner)) in peers
-                   or (goal_ids.get(owner) and goal_ids.get(previous) and goal_ids[owner].isdisjoint(goal_ids[previous]))
+                   or separate_goals(owner, previous)
                    for previous in owners[quote]):
                 owners[quote].append(owner)
                 return
             raise ValueError(f"{owners[quote][0]} 与 {owner} 重复负责 {quote}。"
                              "同句有多个独立玩法时，请用 goal_ids 指定各自的目标。")
-        owners[quote] = [owner]
         start = request.index(quote)
+        shared = None
         while any(i in covered and request[i].isalnum() for i in range(start, start + len(quote))):
+            # 同一句中，物品可引用整句，商店只引用价格所在的子句。
+            # 同组成员可以共同引用一段原话。其他任务须明确标注各自的独立目标。
+            end = start + len(quote)
+            if shared is None and goal_ids.get(owner) and all(
+                    (a <= start and end <= b or start <= a and b <= end)
+                    and all(separate_goals(owner, other) or frozenset((owner, other)) in peers
+                            for other in owners[text])
+                    for text, (a, b) in spans.items()
+                    if a < end and start < b and any(c.isalnum() for c in request[max(a, start):min(b, end)])):
+                shared = start
             start = request.find(quote, start + 1)
             if start < 0:
-                raise ValueError(f"{owner} 的目标与已有分工重叠。请分配各自负责的原文片段。")
+                if shared is not None:
+                    start = shared
+                    break
+                raise ValueError(f"{owner} 的目标与已有分工重叠。请核对引句 {quote[:90]!r} 的任务归属及 goal_ids。")
+        owners[quote] = [owner]
+        spans[quote] = (start, start + len(quote))
         covered.update(range(start, start + len(quote)))
 
     for i, gap in enumerate(uncovered):
@@ -276,58 +417,79 @@ def checked_assignments(plan, request, mod_id):
         if not isinstance(task["goals"], list) or not task["goals"]:
             raise ValueError(f"{key} 缺少目标。")
 
-    def project_identity(module, key):
-        pack = task_identity(module, mod_id, key)
-        # 原版将后续任务 ID 开头的小写 h 当作仅限房主的标记，并去掉首字母。
-        if module.KEY == "quest" and indexed[key]["spec"].get("offer") == "chain" and mod_id.startswith("h"):
-            pack["entry_id"] = "H" + pack["entry_id"][1:]
-        return pack
-
-    peers, relations = story_groups(plan.get("groups", []), indexed, lambda k: project_identity(get_module("npc"), k)["entry_id"])
+    peers, relations = story_groups(plan.get("groups", []), indexed, lambda k: task_identity(get_module("npc"), mod_id, k)["entry_id"])
     for key, task in indexed.items():
         for quote in task["goals"]:
             claim_goal(quote, key)
+    problems = []
     for i, ch in enumerate(request):
         if ch.isalnum() and i not in covered:
-            raise ValueError(f"方案遗漏需求片段 {request[i:i+16]!r}。")
+            problems.append(f"方案遗漏需求片段 {request[i:i+16]!r}。")
+            break
+    return indexed, relations, problems
+
+
+def checked_spec(key, module, spec, indexed, mod_id):
+    """按同一套规则校验单项草稿和最终方案。保留草稿中的符号引用。"""
+    def project_identity(source, name):
+        pack = task_identity(source, mod_id, name)
+        # 原版将后续任务 ID 开头的小写 h 当作仅限房主的标记，并去掉首字母。
+        if source.KEY == "quest" and indexed[name]["spec"].get("offer") == "chain" and mod_id.startswith("h"):
+            pack["entry_id"] = "H" + pack["entry_id"][1:]
+        return pack
+
+    spec, fields, references = resolve_references(key, module, spec, indexed, PROJECT_REFERENCES.get(module.KEY, {}),
+                                                  PROJECT_EXPORTS, project_identity)
+    if references:
+        errors = check_text_fields(spec, key)
+        if module is recipe:
+            errors.extend(recipe.check_plan_fields(spec, project_outputs=(spec["output_id"],)))
+        else:
+            errors.extend(replace(module, fields=fields).check_plan_fields(spec))
+    else:
+        errors = check_plan(module, {"status": "ready", module.PLAN_KEY: spec})
+    if module is item and "entries" in spec:
+        errors.append("请为每个项目物品分配独立任务 ID。")
+    if errors:
+        raise ValueError(f"{key} 方案无效。{' '.join(errors)}")
+    return spec, references, plan_identity(module, spec, project_identity(module, key))
+
+
+def checked_assignments(plan, request, mod_id):
+    indexed, relations, problems = checked_layout(plan, request, mod_id)
+    tasks = plan["tasks"]
 
     nodes = {}
     modules = [get_module(t["module"]) for t in tasks]
     asset_counts = Counter(a.filename for m in modules for a in getattr(m, "ASSETS", {}).values())
     npc_count = sum(m.KEY == "npc" for m in modules)
+    multiple_skins = sum(m is skin for m in modules) > 1
     chained = set()
     homes = {}
     for key, task in indexed.items():
         module = get_module(task["module"])
         spec, bindings, deps = task["spec"], task["assets"], task["depends_on"]
-        if not isinstance(spec, dict) or not isinstance(bindings, dict):
-            raise ValueError(f"{key} 的 spec 和 assets 须为对象。")
+        if not isinstance(bindings, dict):
+            problems.append(f"{key} 的 assets 须为对象。")
+            continue
         if not isinstance(deps, list) or any(not isinstance(d, str) or d not in indexed for d in deps):
-            raise ValueError(f"{key} 引用了未知前置任务。")
+            problems.append(f"{key} 引用了未知前置任务。")
+            deps = []
         deps = list(deps)
-        spec, fields, references = resolve_references(key, module, spec, indexed, PROJECT_REFERENCES.get(module.KEY, {}),
-                                                      PROJECT_EXPORTS, project_identity)
+        try:
+            spec, references, pack = checked_spec(key, module, spec, indexed, mod_id)
+        except ValueError as error:
+            problems.append(str(error))
+            continue
         deps.extend(references)
-        if references:
-            errors = check_text_fields(spec, key)
-            if module is recipe:
-                errors.extend(recipe.check_plan_fields(spec, project_outputs=(spec["output_id"],)))
-            else:
-                validator = replace(module, fields=fields)
-                errors.extend(validator.check_plan_fields(spec))
-        else:
-            errors = check_plan(module, {"status": "ready", module.PLAN_KEY: spec})
-        if module is item and "entries" in spec:
-            errors.append("请为每个项目物品分配独立任务 ID。")
-        if errors:
-            raise ValueError(f"{key} 方案无效。{' '.join(errors)}")
-        pack = plan_identity(module, spec, project_identity(module, key))
+        if module is skin and multiple_skins:
+            pack["icon"] = f"assets/skin_{key}.png"
         if COMPANIONS.get(module.KEY) != "Runtime" and any(asset_counts[a.filename] > 1 for a in getattr(module, "ASSETS", {}).values()):
             pack["asset_dir"] = f"assets/content/{key}"
         if module.KEY == "npc" and npc_count > 1:
             home = (home_location(spec), spec["home_x"], spec["home_y"])
             if home in homes:
-                raise ValueError(f"{key} 与 {homes[home]} 共用 NPC 住所站位。请为每人选择独立格子。")
+                problems.append(f"{key} 与 {homes[home]} 共用 NPC 住所站位。请为每人选择独立格子。")
             homes[home] = key
         if key in relations:
             pack["relations"] = relations[key]
@@ -336,8 +498,10 @@ def checked_assignments(plan, request, mod_id):
         node = Assignment(key, module, spec, pack, bindings,
                           tuple(dict.fromkeys(deps)), task["goals"], tuple(task.get("goal_ids", ())))
         if bindings.keys() != node.asset_paths().keys() or not all(item.valid_key(v) for v in bindings.values()):
-            raise ValueError(f"{key} 的素材槽须为 {list(node.asset_paths())}，每个槽须绑定一个素材别名。")
+            problems.append(f"{key} 的素材槽须为 {list(node.asset_paths())}，每个槽须绑定一个素材别名。")
         nodes[key] = node
+    if problems:
+        raise ValueError(" ".join(problems))
     check_asset_aliases(nodes.values())
     quests = {n.pack["entry_id"]: n for n in nodes.values() if n.module.KEY == "quest"}
     for node in quests.values():
@@ -368,6 +532,9 @@ def checked_assignments(plan, request, mod_id):
                         right = indexed[key]["spec"].get("after_choice", {})
                         if left and right and left["from"] == right["from"] and left["outcome"] != right["outcome"]:
                             continue
-                    raise ValueError(f"写入冲突 {owner} 与 {key} 共用 {'/'.join(claim)}。")
+                    message = f"写入冲突 {owner} 与 {key} 共用 {'/'.join(claim)}。"
+                    if claim[0] == "stock" and {nodes[owner].module.KEY, nodes[key].module.KEY} == {"item", "shop"}:
+                        message += "请核对购买价和上架条件。由 shop 负责上架时，item 的 shop_id 和 shop_price 均须为 null。"
+                    raise ValueError(message)
             claims.append((claim, key))
     return [nodes[key] for key in order]

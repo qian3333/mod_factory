@@ -16,7 +16,7 @@ from .project_story import GROUP_LABELS
 
 SCENES = ("event", "festival")
 RAIN = re.compile(r"下雨|落雨|雨天|逢雨|遇雨|雨季|rain(?:y|ing)?\b", re.I)
-PROHIBITION = re.compile(r"不要|别(?:给|加|改|动|新|让)|不(?:许|得|允许|新增|增加|添加|改动?|修改)|禁止|"
+PROHIBITION = re.compile(r"(?<!要)不要|别(?:给|加|改|动|新|让)|不(?:许|得|允许|新增|增加|添加|改动?|修改)|禁止|"
                          r"保持[^，。；\n]{0,16}(?:不变|原样)|do not|don't|must not", re.I)
 GIFT_WORDS = re.compile(r"送礼|礼物喜好|礼物偏好|收礼回应|gift", re.I)
 NUMERALS = dict(zip(("零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二", "十三", "十四"), range(15)))
@@ -53,7 +53,8 @@ def check_rule(rule, goal, request, fields, registered_modules):
         return ["每条条件须含 kind、quote、module、subject 和 expected。"]
     kind, quote, module, subject, expected = (rule[k] for k in ("kind", "quote", "module", "subject", "expected"))
     if not is_quote(quote, goal["quote"]):
-        return ["条件的 quote 须逐字摘自该目标的原文。"]
+        return [f"条件的 quote 须逐字摘自该目标的原文。引句 {str(quote)[:100]!r} 不在本目标中。"
+                "请核对条件归属。本阶段只检查当前目标，其他目标的原话仍保留在需求中。"]
     available = registered_modules if kind == "forbid_module" else fields
     if not isinstance(module, str) or module not in available or goal["module"] not in (None, module):
         return ["条件的 module 须与本目标和注册模块对应。"]
@@ -88,6 +89,9 @@ def check_rule(rule, goal, request, fields, registered_modules):
             return ["排除项须核对禁止的动作。无法表达的限制请保留为 unverified。"]
         return scene_conditions.valid_rule(kind, expected, quote, request, fields)
     elif kind == "npc_schedule" and module == "npc":
+        if (expected.get("mode") == "stay" and re.search("住在|住所|家在", quote)
+                and not re.search(r"整[日天]|全天|留在|待在|不出门|不离开|一直|都在", quote)):
+            return ["住所和默认站位不代表全天停留。请移除这条 stay 检查。住所由设定来源核对。"]
         if goal["kind"] == "exclude" and expected.get("mode") != "avoid":
             return ["排除某次行程时填 mode=avoid。无法表达的限制请保留原文和原因。"]
         return schedule_conditions.valid_rule(expected, request, fields) or schedule_evidence.rule_issues(expected, quote)

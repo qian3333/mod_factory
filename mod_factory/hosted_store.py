@@ -88,11 +88,15 @@ def charge(db, owner, field, amount=1, *, today=None):
     return today
 
 
-def model_charge(scope, field, amount=1, today=None):
+def model_charge(scope, field, amount=1, today=None, *, include_image=False):
     path, owner = scope
     try:
         with connect(path, write=True) as db:
-            return charge(db, owner, field, amount, today=today)
+            today = charge(db, owner, field, amount, today=today)
+            if include_image:
+                # 同一张图的首次请求须同时满足两项额度。任一失败时回滚整笔预扣。
+                charge(db, owner, "images", today=today)
+            return today
     except (QuotaExceeded, sqlite3.Error) as exc:
         message = str(exc) if isinstance(exc, QuotaExceeded) else "暂时无法核对账户额度。"
         raise ProviderError(message, "budget") from None

@@ -140,6 +140,7 @@ class PrivateWorkbench(Workbench):
 
     def detail(self, root):
         data = super().detail(root)
+        data["can_fast_retry"] = False
         job = self.service.store.job(self.owner, target=data["id"])
         if job and job["status"] in ("queued", "running") and not data["activity"]:
             queued = job["status"] == "queued"

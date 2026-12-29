@@ -13,7 +13,8 @@ SCENE_LOCATIONS = {"BusStop": ("公交站", "巴士站", "公交车站", "巴士
                    "Mountain": ("山区", "山上"), "Beach": ("海滩", "沙滩", "海边"),
                    "Backwoods": ("边远森林", "偏远森林", "Backwoods")}
 FACING = integer(0, 3)
-ACTOR = {"identifier": True, "description": "演员别名，可用 farmer 和旧方案的 guest。"}
+ACTOR = {"identifier": True, "description": "引用已登记的演员别名。farmer 只用于玩家移动和转向。"}
+CAST_ALIAS = {"identifier": True, "description": "村民的独立别名，不能使用 farmer 或 guest。玩家由顶层 x、y 定位。"}
 MOVE = {"actor": ACTOR, "dx": integer(-20, 20), "dy": integer(-20, 20), "facing": FACING}
 STEPS = {"variants": {"move": MOVE, "face": {"actor": ACTOR, "facing": FACING},
                       "say": {"actor": optional(ACTOR), "text": sentence(220)}, "message": {"text": sentence(220)},
@@ -22,7 +23,7 @@ REACTIONS = {"rows": {"actor": ACTOR, "line": optional(sentence(220)), "points":
              "min_rows": 1, "max_rows": 16}
 SCENE_FIELDS = {
     "friend": optional(enum(VILLAGERS)), "hearts": optional(integer(0, 14), "与 friend 的最低好感心数。"),
-    **GATES, "cast": optional({"rows": {"alias": ACTOR, "npc": enum(VILLAGERS), "x": integer(0, 200),
+    **GATES, "cast": optional({"rows": {"alias": CAST_ALIAS, "npc": enum(VILLAGERS), "x": integer(0, 200),
                            "y": integer(0, 200), "facing": FACING}, "min_rows": 1, "max_rows": 16}),
     "location": enum(tuple(SCENE_LOCATIONS)), "x": integer(0, 200), "y": integer(0, 200),
     "line": sentence(240), "guest": optional(enum(VILLAGERS)), "guest_x": optional(integer(0, 200)),
@@ -66,15 +67,21 @@ def scene_errors(plan):
     for member in plan.get("cast", ()):
         tile = (member["x"], member["y"])
         alias = member["alias"]
-        if alias in aliases or member["npc"] in npcs or tile in tiles:
+        if alias == "farmer":
+            errors.append("请从 cast 删除 farmer 行。玩家已在顶层 x、y 登记。cast 只列村民，每人一行。")
+        elif alias in aliases or member["npc"] in npcs or tile in tiles:
             errors.append("每位演员须有独立的别名、角色和出场格。farmer 和 guest 是保留别名。")
         speakers.add(alias)
         aliases.add(alias)
         npcs.add(member["npc"])
         tiles.add(tile)
     branches = plan.get("branches", [])
-    if bool(branches) != ("question" in plan) or len({b["label"] for b in branches}) != len(branches):
-        errors.append("分支须有问题及互不重复的选项。")
+    if branches and "question" not in plan:
+        errors.append("填写 branches 时，请在 spec.question 中填写向玩家展示的问题。")
+    if "question" in plan and not branches:
+        errors.append("填写 question 时，请在 spec.branches 中列出玩家可选的分支。")
+    if len({b["label"] for b in branches}) != len(branches):
+        errors.append("每个分支的 label 须互不重复。")
     outcomes = [b["outcome"] for b in branches if "outcome" in b]
     if outcomes and (len(outcomes) != len(branches) or len(set(outcomes)) != len(outcomes) or "cooldown_days" in plan):
         errors.append("保存选择的事件须一次性触发，每个选项须有独立的 outcome。")

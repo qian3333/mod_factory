@@ -1,13 +1,53 @@
 """项目角色关系和带类型的嵌套引用。"""
+import re
 from copy import deepcopy
 from itertools import combinations
 
 from .modules import get_module, recipe
 from .modules.defined import plan_field_errors
+from .modules.npc import GIFT_ITEMS
+from .scene_conditions import QUOTED
 from .modules.progress import choice_flag
 
 
 GROUP_LABELS = {"twins": "双胞胎手足", "couple": "配偶", "friends": "好友"}
+TASTES = {"最爱": "love", "喜欢": "like", "讨厌": "dislike", "憎恶": "hate"}
+
+
+def npc_request_issues(nodes, groups, request):
+    """只核对点名的角色和明确的单项礼物。省略主语的连续分句仅沿用本句角色。"""
+    people = {n.key: n.spec for n in nodes if n.module.KEY == "npc"}
+    if not people:
+        return []
+    errors = []
+    text = QUOTED.sub("…", request)
+    for group in groups:
+        if group["kind"] != "twins":
+            continue
+        pair = [people[k] for k in group["members"]]
+        names = [re.escape(p["name"]) for p in pair]
+        for label, gender in (("姐妹", "Female"), ("兄弟", "Male")):
+            if any(re.search("双胞胎" + label + a + "[和与、]" + b, text) for a, b in (names, names[::-1])):
+                for key in group["members"]:
+                    if people[key].get("gender") != gender:
+                        errors.append(f"{key}.gender 原文指定双胞胎{label}。请填写 gender={gender}。")
+    gift_ids = {name: key for key, name in GIFT_ITEMS.items()}
+    for clause in re.split(r"[。！？；;\n]", text):
+        actor = None
+        for phrase in re.split("[，,]", clause):
+            match = re.fullmatch(r"([^，,]*?)(最爱|喜欢|讨厌|憎恶)(.+)", phrase.strip())
+            if not match:
+                actor = None
+                continue
+            name, verb, gift = match.groups()
+            if name:
+                actor = next((k for k, p in people.items() if p["name"] == name), None)
+            if actor and gift in gift_ids:
+                tastes = {g["item_id"]: g["taste"] for g in people[actor].get("gifts", ())}
+                if tastes.get(gift_ids[gift]) != TASTES[verb]:
+                    errors.append(f"{actor}.gifts 原文指定{people[actor]['name']}{verb}{gift}。请填写 "
+                                  f"item_id={gift_ids[gift]}、taste={TASTES[verb]}。")
+    return errors
 
 
 def story_groups(groups, indexed, npc_id):

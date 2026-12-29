@@ -8,7 +8,7 @@ from ..provider import strict_json
 KEY = "item"
 PLAN_KEY = "item"
 REQUIRED_FIELDS = ("name", "description", "sell_price", "edibility", "shop_id", "shop_price")
-CATEGORIES = {"material": 0, "gem": -2, "mineral": -12, "artisan": -26, "vegetable": -75, "fruit": -79, "flower": -80}
+CATEGORIES = {"material": 0, "gem": -2, "fish": -4, "mineral": -12, "artisan": -26, "vegetable": -75, "fruit": -79, "flower": -80}
 PLAN_FIELDS = (*REQUIRED_FIELDS, "category", "giftable", "trashable")
 ICON = "assets/item.png"
 PROMPTS = {"plan": "plan", "author": "author"}
@@ -42,23 +42,31 @@ def entries(plan):
 
 
 def check_object(obj, label):
-    if not isinstance(obj, dict) or not set(REQUIRED_FIELDS) <= obj.keys() <= set(PLAN_FIELDS):
-        return [f"{label} 须包含这些必填字段 {', '.join(REQUIRED_FIELDS)}。"]
+    if not isinstance(obj, dict):
+        return [f"{label} 须为对象。"]
     errors = []
+    missing = set(REQUIRED_FIELDS) - obj.keys()
+    unknown = obj.keys() - set(PLAN_FIELDS)
+    if missing:
+        errors.append(f"{label} 缺少必填字段 {', '.join(sorted(missing))}。")
+        if missing & {"shop_id", "shop_price"}:
+            errors.append("物品不直接上架时，shop_id 和 shop_price 均须为 null。")
+    if unknown:
+        errors.append(f"{label} 含未知字段 {', '.join(sorted(unknown))}。")
     if "category" in obj and (not isinstance(obj["category"], str) or obj["category"] not in CATEGORIES):
         errors.append(f"{label}.category 须使用 categories 中的键。")
     for flag in ("giftable", "trashable"):
         if flag in obj and type(obj[flag]) is not bool:
             errors.append(f"{label}.{flag} 须为布尔值。")
-    fields = PRICE_FIELDS if obj["shop_id"] is not None else ("sell_price",)
+    fields = PRICE_FIELDS if obj.get("shop_id") is not None else ("sell_price",)
     for field in fields:
-        if type(obj[field]) is not int or not 0 <= obj[field] <= 1_000_000:
+        if field in obj and (type(obj[field]) is not int or not 0 <= obj[field] <= 1_000_000):
             errors.append(f"{label}.{field} 须为 0 至 1000000 的整数。")
-    edibility = obj["edibility"]
-    if type(edibility) is not int or not -300 <= edibility <= 1000:
+    edibility = obj.get("edibility")
+    if "edibility" in obj and (type(edibility) is not int or not -300 <= edibility <= 1000):
         errors.append(f"{label}.edibility 须为 -300 至 1000 的整数。")
-    shop = obj["shop_id"]
-    if shop is None and obj["shop_price"] is not None:
+    shop = obj.get("shop_id")
+    if "shop_id" in obj and shop is None and obj.get("shop_price") is not None:
         errors.append(f"{label} 不上架时，shop_id 和 shop_price 均须为 null。")
     elif shop is not None and (not isinstance(shop, str) or shop not in SHOPS):
         errors.append(f"{label}.shop_id 须为 null 或 {', '.join(SHOPS)} 中的一个。")
@@ -156,7 +164,8 @@ def object_values(obj, spec):
     return {
         "Name": spec["item_id"], "DisplayName": obj["name"], "Description": obj["description"],
         "Price": obj["sell_price"], "Edibility": obj["edibility"], "Texture": spec["texture"],
-        "SpriteIndex": 0, "Type": "Basic", "Category": CATEGORIES[obj.get("category", "material")],
+        "SpriteIndex": 0, "Type": "Fish" if obj.get("category") == "fish" else "Basic",
+        "Category": CATEGORIES[obj.get("category", "material")],
         **({"CanBeGivenAsGift": obj["giftable"]} if "giftable" in obj else {}),
         **({"CanBeTrashed": obj["trashable"]} if "trashable" in obj else {}),
     }

@@ -1,6 +1,6 @@
 from .content import valid_text
 from .modules import item
-from .relations import check_relations
+from .relations import check_relations, duplicate_goals
 from .skill_catalog import check_skill_matches
 from .setting_facts import FIELDS, MONEY_AMOUNT, check_facts, has_number, price_conflict
 
@@ -56,6 +56,14 @@ def check_goals(goals, request, modules):
                 errors.append(f"{label}.query 须为空串或不超过 240 字的资料查询。")
         elif kind not in ("exclude", "clarify", "unsupported") or goal["skills"] != [] or goal["query"] != "":
             errors.append(f"{label} 的非实现目标须使用 exclude、clarify 或 unsupported，skills 为 []，query 为空串。")
+    # 恢复只省略了游戏名称前缀的引句。实质性范围、数值及排除要求仍逐字检查。
+    for prefix in ("给星露谷物语", "在星露谷物语中", "给星露谷", "在星露谷中"):
+        if request.startswith(prefix) and not errors and not any(request.startswith(q) for q in quotes):
+            starts = [g for g in goals if request.startswith(prefix + g["quote"])]
+            if len(starts) == 1:
+                starts[0]["quote"] = prefix + starts[0]["quote"]
+                quotes.append(starts[0]["quote"])
+            break
     covered = quote_positions(request, quotes)
     for index, char in enumerate(request):
         if char.isalnum() and index not in covered:
@@ -105,8 +113,8 @@ def amount_issues(request, scopes, receipts):
 
 
 def check_project_prices(prices, goals, request):
-    eligible = {f"g{i}": g for i, g in enumerate(goals, 1)
-                if g["kind"] == "implement" and g["module"] in PROJECT_PRICE_FIELDS}
+    implemented = {f"g{i}": g for i, g in enumerate(goals, 1) if g["kind"] == "implement"}
+    eligible = {key: g for key, g in implemented.items() if g["module"] in PROJECT_PRICE_FIELDS}
     scopes = {key: quote_positions(request, [goal["quote"]]) for key, goal in eligible.items()}
     receipts = []
     fixed = set()
@@ -114,16 +122,22 @@ def check_project_prices(prices, goals, request):
     for i, fact in enumerate(prices):
         label = f"prices[{i}]"
         if not isinstance(fact, dict):
-            return [f"{label} 须为项目价格对象。"]
+            errors.append(f"{label} 须为项目价格对象。")
+            continue
         field = fact.get("field")
         fields = {"entry", "field", "value", "evidence"}
         if field == "context":
             fields.add("reason")
         goal_id = fact.get("entry")
-        if set(fact) != fields or not isinstance(goal_id, str) or goal_id not in eligible:
+        goal = implemented.get(goal_id) if isinstance(goal_id, str) else None
+        reward = field == "context" and goal and goal["module"] in ("quest", "dungeon", "festival")
+        if (reward and "reason" not in fact and isinstance(fact.get("evidence"), str)
+                and "奖励" in fact["evidence"]):
+            fact["reason"] = "玩法奖励"
+        if (set(fact) != fields or not goal or
+                goal_id not in eligible and not reward):
             errors.append(f"{label} 须指定物品、鱼种或商店实现目标的编号 gN，以及 field、value、evidence。")
             continue
-        goal = eligible[goal_id]
         value, evidence = fact["value"], fact["evidence"]
         if (type(value) is not int or value < 0 or not isinstance(evidence, str)
                 or not evidence.strip() or evidence not in goal["quote"]):
@@ -136,6 +150,11 @@ def check_project_prices(prices, goals, request):
         if field == "context":
             if not valid_text(fact["reason"], 500):
                 errors.append(f"{label}.reason 须说明该金额的用途。")
+            if goal_id not in eligible:
+                # 玩法奖励可作为背景记录。它不能替代任何商品的价格凭据。
+                if not any(has_number(value, m[0]) for m in MONEY_AMOUNT.finditer(evidence)):
+                    errors.append(f"{label}.evidence 须明确写出任务金额和货币单位。")
+                continue
         elif not isinstance(field, str) or field not in PROJECT_PRICE_FIELDS[goal["module"]] or value > 1_000_000:
             errors.append(f"{label}.field 须选该模块支持的固定价格，或用 context 标明其他金额。")
         elif (goal_id, field) in fixed:
@@ -160,10 +179,14 @@ def check_intent(result, request, modules, selected=None):
     if not isinstance(result, dict) or not required <= result.keys() <= required | {"settings", "relations"}:
         return ["需求拆解须包含 goals、requirements、preferences 和 prices。用 settings 登记设定引句。"]
     errors = check_goals(result["goals"], request, modules)
-    if not errors:
+    valid_goals = not errors
+    if valid_goals:
         tracked = any(g["module"] in FIELDS and g["kind"] == "implement" for g in result["goals"])
         if tracked or "settings" in result:
             errors.extend(check_facts(result.get("settings"), result["goals"], len(modules) > 1))
+        if len(modules) > 1:
+            errors.extend(duplicate_goals(result["goals"], request))
+            errors.extend(check_relations(result.get("relations", []), result["goals"], request))
     for field in ("requirements", "preferences"):
         values = result[field]
         if not isinstance(values, list) or not all(valid_text(value, 500) for value in values):
@@ -173,8 +196,9 @@ def check_intent(result, request, modules, selected=None):
     if not isinstance(prices, list):
         return errors + ["prices 须为数组。"]
     if len(modules) > 1:
-        return (errors or check_relations(result.get("relations", []), result["goals"], request)
-                or check_project_prices(prices, result["goals"], request))
+        if valid_goals:
+            errors.extend(check_project_prices(prices, result["goals"], request))
+        return errors
     if result.get("relations", []) != []:
         return errors + ["单模块入口的 relations 须为空数组。"]
     if set(modules) != {"item"} and prices:

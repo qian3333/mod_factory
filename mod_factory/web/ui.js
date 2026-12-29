@@ -134,9 +134,14 @@ function readLimits(prefix) {
 }
 function renderLists() {
   const all = app.data.projects, current = all.filter(p => !p.archived);
-  const rows = current;
-  $("recent").innerHTML = rows.slice(0,7).map(r => '<a href="#p/' + r.id + '" ' + (app.current === r.id ? 'aria-current="page"' : "") +
-    ' title="' + escapeHtml(r.title) + '">' + icon("chat") + '<span>' + escapeHtml(r.title) + '</span></a>').join("") || '<p class="empty-recent">还没有项目</p>';
+  const rows = current.slice(0,7);
+  $("recent").innerHTML = rows.map(r => {
+    const duplicate = rows.some(other => other.id !== r.id && other.title === r.title);
+    const label = duplicate ? r.mod_id.slice(-6) + " · " + r.title : r.title;
+    return '<a href="#p/' + r.id + '" ' + (app.current === r.id ? 'aria-current="page"' : "") +
+      ' title="' + escapeHtml(r.title + " · " + r.mod_id + " · " + when(r.updated)) + '">' +
+      icon("chat") + '<span>' + escapeHtml(label) + '</span></a>';
+  }).join("") || '<p class="empty-recent">还没有项目</p>';
   const query = $("project-query").value.trim().toLowerCase(), filter = $("project-filter").value;
   const matches = all.filter(p => {
     if (!!p.archived !== (filter === "archived")) return false;

@@ -4,6 +4,9 @@
 
 每条 checks 都含 kind、quote、module、subject、expected。quote 必须逐字摘自该目标的 quote。module 填使用的模块。subject 是被检查的任务对象。
 
+NPC 的专用检查只有 npc_schedule 和 npc_rain。生日、住所、关系、素材和送礼偏好交给方案与设定检查。不要创建 npc_birthday、npc_home、npc_position 或 npc_gift 等类型。无本阶段检查项时，仍返回该目标的编号。具体要求无法核对时放入 unverified。
+「住在某处」和「站在某个格子」仅指定住所或初始站位。这两类要求由住所字段检查。没有出行或停留要求时，checks 和 unverified 均填 []。不要据此生成 visit 或 stay 检查。玩家明确要求每天留在家里时，location 使用 home。平日路线存在季节或雨天例外时，必须在 except 中排除例外日期。
+
 - NPC 指定了名字时，subject 填原文中的人物名。“姐姐”“她”须结合全文解析。事件检查一般用 null，按目标编号定位该事件，friend 单独填写。其他模块可使用玩家指定的内容名称。
 - null 表示按目标绑定到一个任务。只有原话适用于项目中该模块的所有任务时才用 "*"。范围限于某个小组时，分别为组员填写姓名。同一引句可用于多条检查。
 - event_hearts 检查 event 或 festival 的触发门槛。expected 的字段是 friend 和 hearts。原版村民使用 villagers 中的游戏 ID。项目新建的角色用原文中的名字。hearts 填玩家指定的心数。区分触发门槛、演出后的好感奖励和对白中的心数。

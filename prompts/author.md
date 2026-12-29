@@ -6,6 +6,7 @@
 
 只返回 JSON 对象。对象含两个键 `manifest` 和 `content`。
 在 `manifest` 中写入 `Name`、`Description`、`Author`、`Version`、`UniqueID`、`MinimumApiVersion`、`ContentPackFor`。
+逐字复制 `item.name` 到 `manifest.Name`，复制 `item.description` 到 `manifest.Description`。不要改写成模组简介。
 在 `content.Changes` 中为每张图写一个贴图补丁。用一个补丁登记全部物品。
 每家有新增商品的商店使用一个补丁。仅注册的物品只写入物品补丁。
 多物品方案从 `item_assets` 读取每件物品的 ID、贴图和本地素材路径。

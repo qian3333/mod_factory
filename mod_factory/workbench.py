@@ -18,6 +18,7 @@ from . import intake, project, workbench_limits as budget, workbench_policy as p
 from . import project_revision as revision, project_versions as versions
 from .icons import SIGNATURE
 from .modules import MODULES, item
+from .project_pause import PauseSignal, RequestPaused
 from .project_plan import contract
 from .paths import knowledge_mode
 from .provider import ChatProvider, ProviderError, credentials, endpoint_url, probe_model, saved_keys, strict_json
@@ -33,6 +34,34 @@ from .workbench_policy import Busy, preferences
 WEB = Path(__file__).with_name("web")
 MAX_BODY = 64_000_000
 LEGACY_TITLES = {"item": "物品", "skin": "物品换肤", "recipe": "制作配方"}
+PLAN_STAGES = {"intent": "正在拆解需求", "wiki-review": "正在复核资料", "project-prices": "正在核对价格",
+               "gameplay-conditions": "正在提取玩法条件", "project-plan": "正在安排制作任务",
+               "project-outline": "正在分配角色和物品，梳理任务关系",
+               "project-task": "正在规划任务", "project-repair": "正在局部修复方案"}
+
+
+def planning_progress(root, state, activity):
+    attempts = state["planner"].get("attempts")
+    if not activity or state["status"] != "planning" or not attempts:
+        return activity
+    folder = attempts[-1].get("directory", "")
+    if not isinstance(folder, str) or not re.fullmatch(r"attempts/planner/[0-9]+", folder):
+        return activity
+    try:
+        progress = read_json(root / folder / "progress.json")
+        stage, attempt = progress["stage"], progress["attempt"]
+        step = PLAN_STAGES[stage]
+        if type(attempt) is not int or attempt < 1:
+            return activity
+        if stage in ("project-task", "project-repair"):
+            index, total = progress.get("index"), progress.get("total")
+            if type(index) is int and type(total) is int and 1 <= index <= total <= 100:
+                step += f" {index}/{total}"
+            if item.valid_key(progress.get("task")):
+                step += f" · {progress['task']}"
+        return step + (f" · 第 {attempt - 1} 次修正" if attempt > 1 else "")
+    except (KeyError, ValueError, OSError, TypeError):
+        return activity
 
 
 def module_title(key):
@@ -70,6 +99,12 @@ def highlights(module, spec):
     if module in ("fish", "shop"):
         labels["price"] = PRICE_LABELS["shop_price" if module == "shop" else "sell_price"]
     values = []
+    if module == "npc" and spec.get("greeting"):
+        values.append(f"初次见面「{spec['greeting']}」")
+        if spec.get("daily_line", spec["greeting"]) == spec["greeting"]:
+            values.append("默认日常对白与初见台词相同")
+        else:
+            values.append(f"日常对白「{spec['daily_line']}」")
     for key, label in labels.items():
         value = spec.get(key)
         if value is None or isinstance(value, (list, dict)):
@@ -91,6 +126,20 @@ def diagnostics(state, pref):
         for attempt in record.get("attempts", ()):
             events.extend({**event, "task": key} for event in attempt.get("requests", ()))
     return sorted(events, key=lambda event: event["started"])
+
+
+def can_fast_retry(state):
+    if (state.get("plan") or (state.get("service_error") or {}).get("kind") != "temporary"
+            or budget.account_scope.get()):
+        return False
+    attempts = state["planner"].get("attempts", [])
+    requests = attempts[-1].get("requests", []) if attempts else []
+    if not requests:
+        return False
+    last = requests[-1]
+    return (last.get("incomplete") is True and not last.get("thinking_disabled")
+            and last.get("origin") == "https://api.deepseek.com"
+            and last.get("model") == "deepseek-flash")
 
 
 def preference(payload, default):
@@ -170,7 +219,7 @@ class Workbench:
             write_json(self.config, config)
             return self.settings()
 
-    def drafts(self):
+    def drafts(self, *, include_inactive=False):
         rows = []
         for path in (self.projects / ".intake").glob("*/draft.json"):
             key = path.parent.name
@@ -179,6 +228,9 @@ class Workbench:
             try:
                 state = read_json(path)
                 text = state["turns"][0]["text"] if state["turns"] else state.get("pending_text")
+                if (not include_inactive and not state.get("pending_text") and not state.get("files")
+                        and not any(t["decision"] in ("clarify", "ready") for t in state["turns"])):
+                    continue
                 if not state.get("id") and text:
                     rows.append({"id": key, "title": text[:60], "updated": path.stat().st_mtime})
             except (OSError, ValueError, KeyError, TypeError):
@@ -304,19 +356,22 @@ class Workbench:
         missing = missing_slots(root, state)
         usage = budget.usage(root)
         active = (running or {"can_pause": False}) if activity else None
+        actions = policy.actions(state, pref, missing, active)
+        activity = planning_progress(root, state, activity)
         return {**self.row(root, state), "request": state.get("original_request", state["request"]),
                 "full_request": state["request"], "revision_draft": pref.get("revision_draft"),
                 "usage": usage, "previous_release": bool(pref.get("previous_release")),
                 "versions": versions.listing(state), "edit": pref.get("edit"),
                 "revision_turns": state.get("revision_turns", []), "play_checks": play_checks(state),
                 "version": running["version"] if running else policy.version(state, pref, usage),
-                "allowed_actions": policy.actions(state, pref, missing, active),
+                "allowed_actions": actions, "compile_only": bool(tasks),
                 "settings_status": sources["status"], "gameplay_conditions": state.get("gameplay_conditions"),
                 "diagnostics": diagnostics(state, pref),
                 "relations": state.get("requirements", {}).get("links", []),
-                "can_replan": state["plan"] is not None and not state["release"] and not state.get("service_error"),
+                "can_replan": "replan" in actions,
+                "can_fast_retry": can_fast_retry(state),
                 "answers": state.get("answers", []), "planner": {k: state["planner"].get(k) for k in ("status", "message")},
-                "activity": "已申请暂停，正在完成当前步骤" if running and running["pause"].is_set() else activity,
+                "activity": "已停止新增模型请求。正在等待当前步骤结束。" if running and running["pause"].is_set() else activity,
                 "binding_errors": state.get("binding_errors", {}),
                 "tasks": tasks, "files": files, "missing": missing,
                 "generate_missing": pref["generate_missing"], "error": pref.get("error") or state.get("publish_error"),
@@ -486,6 +541,7 @@ class Workbench:
                     usage = budget.usage(root)
                     policy.check(action, payload, {
                         "version": policy.version(state, pref, usage), "usage": usage,
+                        "can_fast_retry": can_fast_retry(state),
                         "allowed_actions": policy.actions(state, pref, missing, None), "missing": missing,
                         "files": [{"alias": alias} for alias in state["assets"]],
                         "tasks": [{"id": k, "status": t["status"]} for k, t in state["tasks"].items()]})
@@ -550,10 +606,12 @@ class Workbench:
                     return
                 pref.pop("error", None)
                 write_json(root / "workbench.json", pref)
-            pause = threading.Event()
+            pause = PauseSignal(root)
+            lease.callback(pause.set)
             with self.mutex:
                 self.running[root] = {"version": uuid.uuid4().hex, "pause": pause, "can_pause": True}
-            options = self.options(retry=retry, pause_requested=pause.is_set, review_plan=action == "replan",
+            options = self.options(retry=retry, pause_requested=pause.is_set, pause_signal=pause, review_plan=action == "replan",
+                                   fast_retry=action == "service" and payload.get("fast_retry") is True,
                                    edit_action=action if action in ("revise", "apply") else None,
                                    edit_base=revision.base(state) if action in ("revise", "apply") else None,
                                    edit_text=payload.get("text"),
@@ -569,10 +627,12 @@ class Workbench:
         threading.Thread(target=self.work, args=args, daemon=True).start()
 
     def finish(self, root, lease):
-        lease.close()
         with self.mutex:
-            self.active.pop(root, None)
-            self.running.pop(root, None)
+            try:
+                lease.close()
+            finally:
+                self.active.pop(root, None)
+                self.running.pop(root, None)
 
     def work(self, root, options, draw_once, pref, lease):
         provider = None
@@ -582,6 +642,7 @@ class Workbench:
             if provider is None:
                 provider = self.provider(options)
                 provider.usage_root = root
+                provider.pause_check = options.pause_signal.check
             return provider
 
         try:
@@ -607,7 +668,8 @@ class Workbench:
                     pref["revision_draft"] = options.revised_request
                     decision = intake.assess([], options.revised_request, lambda: configured(options))
                     if decision["decision"] != "ready":
-                        pref["error"] = decision["reply"] + " 请在「修改需求并重新规划」中补全需求。原方案已保留。"
+                        retained = "原方案已保留。" if previous.get("plan") else "原需求和已上传的素材已保留。"
+                        pref["error"] = decision["reply"] + " 请在「修改需求并重新规划」中补全需求。" + retained
                         return
                 if options.pause_requested():
                     return
@@ -631,8 +693,8 @@ class Workbench:
                 with self.mutex:
                     self.active[root] = "模型正在补画 " + alias
                 try:
-                    budget.reserve(root, image=True)
-                    data = self.generate(root, state, need, configured(options))
+                    with budget.drawing(root, options.pause_signal.check):
+                        data = self.generate(root, state, need, configured(options))
                     with tempfile.TemporaryDirectory() as directory, project.project_lock(root):
                         state = read_json(root / "project.json")
                         still_missing = next((n for n in missing_slots(root, state) if n["alias"] == alias), None)
@@ -659,7 +721,17 @@ class Workbench:
             if added or options.pause_requested():
                 with self.mutex:
                     self.active[root] = "正在用补齐的素材构建"
-                project.update_project(root, self.options(retry=[], pause_requested=options.pause_requested), configured)
+                project.update_project(root, self.options(retry=[], pause_requested=options.pause_requested,
+                                                          pause_signal=options.pause_signal), configured)
+        except RequestPaused as error:
+            # 重新判断或修订时，原方案与成品仍可用。补图可按原项目继续。
+            if options.revised_request or options.edit_action:
+                pref["error"] = str(error)
+            else:
+                with project.project_lock(root):
+                    state = read_json(root / "project.json")
+                    state["status"] = "paused"
+                    write_json(root / "project.json", state)
         except Exception as error:
             pref["error"] = str(error)
         finally:
@@ -758,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise FileNotFoundError()
             return self.reply(200, data, "image/png")
         elif path == "/api/drafts":
+            return self.reply(200, app.drafts(include_inactive=True))
+        elif path == "/api/drafts/active":
             return self.reply(200, app.drafts())
         elif draft_match := re.fullmatch(r"/api/intake/([0-9a-f]{32})", path):
             root = app.draft_root(draft_match[1])

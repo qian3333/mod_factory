@@ -184,7 +184,7 @@ RUNTIME_MODULES = (
                   enemy_patches, {"location": "Backwoods", "spawn_x": 13, "spawn_y": 9, **MONSTER_PLAN},
                   "在边远森林 13,9 刷出紫岩史莱姆，45 生命、7 伤害、5 经验，掉落石头。", FTM_SOURCE,
                   dependencies={FTM_ID: FTM_VERSION}, sibling=ftm_bundle, validate=enemy_errors, conditional_dependencies=RUSH_DEPENDENCY),
-    DefinedModule("dungeon", "地牢", "新增一间可往返的战斗地图。首次在此击败所选怪物可获得奖励。可搭配敌人任务增加其他刷怪点。",
+    DefinedModule("dungeon", "地牢", "新增可往返的战斗地图，内含一个刷怪点、怪物属性和首次击败奖励。仅额外刷怪点使用 enemy。",
                   {**MAP.fields, "spawn_x": MAP_COORD, "spawn_y": MAP_COORD, **MONSTER_FIELDS, "reward": integer(1, 10000)},
                   dungeon_patches, {**MAP.example, "spawn_x": 3, "spawn_y": 2, **MONSTER_PLAN, "reward": 150},
                   "在云影小院添加一只史莱姆，坐标 3,2，首次击败奖励 150 金。原版与小院位置沿用地图示例。",

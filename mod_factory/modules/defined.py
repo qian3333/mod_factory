@@ -191,12 +191,18 @@ def plan_field_errors(value, spec, path):
             if "variants" in spec:
                 kind = row.get("kind") if isinstance(row, dict) else None
                 if not isinstance(kind, str) or kind not in spec["variants"]:
-                    errors.append(f"{path}[{i}].kind 须使用已声明的步骤类型。")
+                    errors.append(f"{path}[{i}].kind 须使用已声明的步骤类型。可选值为 {'、'.join(spec['variants'])}。")
                     continue
                 fields = {"kind": enum((kind,)), **spec["variants"][kind]}
             required = {k for k, rule in fields.items() if not rule.get("optional")}
             if not isinstance(row, dict) or not required <= row.keys() <= fields.keys():
-                errors.append(f"{path}[{i}] 须含字段 {'、'.join(fields)}。")
+                if not isinstance(row, dict):
+                    errors.append(f"{path}[{i}] 须为对象。")
+                    continue
+                if missing := required - row.keys():
+                    errors.append(f"{path}[{i}] 须含字段 {'、'.join(sorted(missing))}。")
+                if extra := row.keys() - fields.keys():
+                    errors.append(f"{path}[{i}] 不支持字段 {'、'.join(sorted(extra))}。可用字段为 {'、'.join(fields)}。")
                 continue
             for field in row:
                 errors.extend(plan_field_errors(row[field], fields[field], f"{path}[{i}].{field}"))
