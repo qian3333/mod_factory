@@ -15,6 +15,27 @@ def target(module, key="one", goals=("g1",), **spec):
 
 
 class SettingSourceTests(unittest.TestCase):
+    def test_exact_npc_greeting_keeps_punctuation_and_ignores_dialogue_locations(self):
+        line = "不要回家，我家在森林。"
+        phrase = f"初次见面时逐字说「{line}」"
+        entry = {"id": "g1", **goal(f"常驻公交站。{phrase}", "npc")}
+        quoted = {"goal": "g1", "field": "greeting", "quote": phrase, "value": line}
+        self.assertFalse(check_facts([quoted], [entry], True))
+        self.assertTrue(check_facts([{**quoted, "value": line[:-1]}], [entry], True))
+        for settings in ([], [quoted]):
+            facts = routed_facts({"settings": settings}, {"goals": [entry]}, enforce=True)
+            person = target("npc", home_location="BusStop", home_x=4, home_y=5, greeting=line)
+            report, errors = build_report([person], facts)
+            self.assertFalse(errors)
+            self.assertEqual(report["tasks"]["one"]["fields"]["greeting"]["source"], "request")
+            person.spec["greeting"] = line[:-1]
+            self.assertIn("greeting", build_report([person], facts)[1][0])
+
+    def test_unrelated_or_negated_quotes_do_not_set_a_greeting(self):
+        for text in ("不要初见时说「再见。」", "比如初次见面时说「再见。」", "雨天说「我家在森林。」"):
+            entry = {"id": "g1", **goal(text, "npc")}
+            self.assertFalse(routed_facts({"settings": []}, {"goals": [entry]}, enforce=True))
+
     def test_monster_quote_matches_the_selected_species(self):
         for module, quote, species in (("enemy", "矿洞里刷蝙蝠。", "Bat"),
                                        ("dungeon", "首次击败骷髅才给奖励。", "Skeleton"),

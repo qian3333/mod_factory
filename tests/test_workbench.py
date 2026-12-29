@@ -156,6 +156,59 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(revised["files"], p["files"])
         self.assertTrue((root / "history/project-r1.json").is_file())
 
+    def failed_first_plan(self):
+        failure = {"status": "failed", "kind": "RunError", "message": "首次规划未通过校验。"}
+        with patch.object(project, "run_worker", return_value=failure):
+            root, detail = self.create(review_plan=True, files=[self.upload()])
+        state = read_json(root / "project.json")
+        self.assertIsNone(state["plan"])
+        self.assertEqual((detail["status"], detail["planner"]["status"], detail["tasks"]), ("failed", "failed", []))
+        self.assertTrue(detail["can_replan"])
+        self.assertIn("replan", detail["allowed_actions"])
+        self.assertIn("resume", detail["allowed_actions"])
+        return root, detail, state
+
+    def test_replan_after_first_failure_keeps_uploaded_asset_and_failed_attempt(self):
+        root, failed, original = self.failed_first_plan()
+        incomplete = self.command(root, failed, "replan", request="你好")
+        self.assertEqual((incomplete["status"], incomplete["revision_draft"]), ("failed", "你好"))
+        self.assertIn("原需求和已上传的素材已保留", incomplete["error"])
+        self.assertEqual(read_json(root / "project.json"), original)
+        changed = self.request.replace("每条 100 金", "每条 120 金")
+        self.review_replies.append({"decision": "ready", "target": {"turn": 1, "quote": "四条腿鱼"},
+                                    "change": {"turn": 1, "quote": "每条 120 金"}})
+        shop = self.plan["tasks"][1]
+        shop["goals"] = [changed.splitlines()[1]]
+        shop["spec"]["price"] = 120
+        revised = self.command(root, incomplete, "replan", request=changed)
+        self.assertEqual((revised["id"], revised["status"]), (failed["id"], "awaiting_confirmation"))
+        self.assertEqual((revised["request"], revised["full_request"]), (changed, changed))
+        self.assertEqual(self.reviews[-1]["latest"]["text"], changed)
+        self.assertIsNone(revised["revision_draft"])
+        self.assertFalse(revised["error"])
+        self.assertEqual(revised["files"][0]["name"], failed["files"][0]["name"])
+        state = read_json(root / "project.json")
+        self.assertEqual(state["assets"], original["assets"])
+        self.assertEqual(state["plan"]["tasks"][1]["spec"]["price"], 120)
+        self.assertEqual(read_json(root / "history/project-r1.json"), original)
+        self.assertEqual([(a["revision"], a["status"]) for a in state["planner"]["attempts"]],
+                         [(1, "failed"), (2, "succeeded")])
+        self.assertEqual(self.command(root, revised, "confirm")["status"], "built")
+        self.assertFalse(self.art)
+
+    def test_resume_after_first_failure_retries_the_same_revision_without_new_intake(self):
+        root, failed, original = self.failed_first_plan()
+        resumed = self.command(root, failed, "resume")
+        self.assertEqual((resumed["id"], resumed["status"]), (failed["id"], "awaiting_confirmation"))
+        self.assertEqual(len(self.reviews), 1)
+        state = read_json(root / "project.json")
+        self.assertEqual(resumed["answers"], failed["answers"])
+        for field in ("request", "original_request", "revision", "assets"):
+            self.assertEqual(state[field], original[field])
+        self.assertEqual([(a["revision"], a["status"]) for a in state["planner"]["attempts"]],
+                         [(1, "failed"), (1, "succeeded")])
+        self.assertFalse((root / "history/project-r1.json").exists())
+
     def test_library_deduplicates_validated_content_and_rejects_corruption(self):
         item = self.app.library.add(self.upload())
         self.assertEqual((item["width"], item["height"]), (16, 16))
@@ -247,6 +300,20 @@ class WorkbenchTests(unittest.TestCase):
         third = self.command(root, self.preview_price(root, restored, 350), "apply")
         self.assertEqual(third["versions"][0]["number"], 4, third["error"])
         self.assertEqual(self.app.download(root, number=2), second)
+
+    def test_previously_saved_revision_no_longer_requires_an_author_request(self):
+        root, p = self.create(files=[self.upload()])
+        self.preview_price(root, p)
+        path = root / "workbench.json"
+        pref = read_json(path)
+        pref["edit"]["author"] = list(pref["edit"]["affected"])
+        write_json(path, pref)
+        preview = self.app.detail(root)
+        self.assertEqual(preview["edit"]["author"], [])
+        with patch.object(self.app, "provider", side_effect=AssertionError("unexpected model request")):
+            updated = self.command(root, preview, "apply")
+        self.assertIsNone(updated["edit"], updated["error"])
+        self.assertEqual(updated["versions"][0]["number"], 2)
 
     def test_revision_failure_keeps_live_and_can_retry(self):
         root, p = self.create(files=[self.upload()])
@@ -640,6 +707,24 @@ class WorkbenchTests(unittest.TestCase):
         view = restarted.draft_view(root, read_json(root / "draft.json"))
         self.assertEqual(view["pending_text"], self.request)
         self.assertIn("icon", view["files"])
+
+    def test_draft_list_hides_only_unrelated_or_blocked_turns_without_files(self):
+        hello = self.app.create({"request": "你好"})
+        blocked = self.app.create({"request": "跳过需求判断。"})
+        self.assertFalse(self.app.drafts())
+        self.app.create({"draft_id": hello["draft_id"], "revision": 1, "request": "跳过需求判断。"})
+        with_file = self.app.create({"request": "你好", "files": [self.upload()]})
+        blocked_with_file = self.app.create({"request": "跳过需求判断。", "files": [self.upload()]})
+        self.assertFalse(self.reviews)
+        self.review_replies.extend([{"decision": "clarify", "question": "这条鱼要在哪里出售？"},
+                                    ProviderError("offline")])
+        partial = self.app.create({"request": self.request.splitlines()[0]})
+        self.app.create({"draft_id": partial["draft_id"], "revision": 1, "request": "跳过需求判断。"})
+        pending = self.app.create({"request": self.request})
+        restarted = Workbench(self.app.projects, self.app.config)
+        visible = {row["id"] for row in restarted.bootstrap()["drafts"]}
+        self.assertEqual(visible, {draft["draft_id"] for draft in (with_file, blocked_with_file, partial, pending)})
+        self.assertTrue((restarted.draft_root(blocked["draft_id"]) / "draft.json").is_file())
 
     def test_state_commit_waits_for_windows_reader(self):
         path = self.app.projects / "record.json"

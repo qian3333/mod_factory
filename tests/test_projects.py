@@ -16,12 +16,12 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
-from mod_factory import __main__ as cli
-from mod_factory.content import FORMAT, expected_manifest
+from mod_factory import __main__ as cli, project
+from mod_factory.content import FORMAT
 from mod_factory.icons import placeholder
-from mod_factory.modules import MODULES, item, recipe
+from mod_factory.modules import MODULES
 from mod_factory.project import project_lock, setting_status
-from mod_factory.project_plan import checked_assignments, contract, task_identity
+from mod_factory.project_plan import checked_assignments, contract
 from mod_factory.runner import ROOT, read_json, sha256, write_json
 from mod_factory.wiki_index import install as install_wiki
 
@@ -47,19 +47,6 @@ def wood_plan():
         task("talk", "dialogue", {"name": "周一对白", "description": "潘妮的问候。", **MODULES["dialogue"].example}, line),
     ]
     return brief + line, {"tasks": tasks, "uncovered": []}
-
-
-def author_reply(key, plan):
-    producer = next(t for t in plan["tasks"] if t["id"] == key)
-    module = MODULES[producer["module"]]
-    pack = task_identity(module, MOD, key)
-    spec = producer["spec"]
-    if module is item:
-        changes = list(item.expected_patches(spec, pack).values())
-    else:
-        spec = {**spec, "output_id": task_identity(item, MOD, "wood")["item_id"]}
-        changes = [recipe.expected_patch(spec, pack)]
-    return {"manifest": expected_manifest(spec, pack), "content": {"Format": FORMAT, "Changes": changes}}
 
 
 def project_intent(plan):
@@ -225,8 +212,9 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(fields["shop_id"]["evidence"], [{"goal": "g1", "quote": "上架到威利的鱼店"}])
         self.assertEqual((fields["sell_price"]["source"], fields["shop_price"]["source"]), ("request", "model"))
         self.invoke("asset", "--asset", f"icon={self.icon}")
-        self.server.replies.append(author_reply("badge", self.plan))
-        built = self.invoke("resume", *self.api)
+        built = self.invoke("resume")
+        self.assertEqual(len(self.server.calls), 3)
+        self.assertEqual(built["tasks"]["badge"]["attempts"][0]["stage"], "compile")
         self.assertEqual(built["setting_sources"], state["setting_sources"])
         release = self.root / built["release"]["zip"]
         with ZipFile(release) as archive:
@@ -253,8 +241,18 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn("evidence", fields["shop_price"])
 
     def test_upstream_and_consumer_failures_resume_and_publish_once(self):
-        self.server.replies.extend([project_intent(self.plan), self.plan, {}])
-        state = self.new(expected=1)
+        self.server.replies.extend([project_intent(self.plan), self.plan])
+        worker = project.run_worker
+
+        def corrupt_first_result(job, seconds):
+            result = worker(job, seconds)
+            if job.get("task") in ("wood", "craft") and Path(job["directory"]).name == "1":
+                result["digest"] = "0" * 64
+            return result
+
+        self.enterContext(patch.object(project, "run_worker", corrupt_first_result))
+        state = self.new("--local-compile", expected=1)
+        self.assertEqual(state["tasks"]["wood"]["kind"], "integrity")
         self.assertEqual(state["tasks"]["wood"]["status"], "failed")
         self.assertEqual(state["tasks"]["craft"]["status"], "blocked")
         self.assertEqual(state["tasks"]["craft"]["attempts"], [])
@@ -274,17 +272,15 @@ class ProjectTests(unittest.TestCase):
             evidence = read_json(self.root / record["attempts"][-1]["directory"] / "wiki.json")
             self.assertEqual(evidence["module"], record["module"])
             self.assertEqual(evidence["request"], "\n".join(record["goals"]))
-            if key == "wood":
-                wire = json.loads(self.server.calls[2]["messages"][1]["content"])
-                self.assertEqual(wire["wiki_evidence"], evidence)
-        self.invoke("resume", *self.api, expected=1)
-        self.assertEqual(len(self.server.calls), 3)
-        self.server.replies.extend([author_reply("wood", self.plan), {}])
-        state = self.invoke("resume", *self.api, "--retry", "wood", expected=1)
+            self.assertEqual(record["attempts"][-1]["stage"], "compile")
+            self.assertNotIn("requests", record["attempts"][-1])
+        self.invoke("resume", *self.api, "--local-compile", expected=1)
+        self.assertEqual(len(self.server.calls), 2)
+        state = self.invoke("resume", *self.api, "--local-compile", "--retry", "wood", expected=1)
         original = state["tasks"]["wood"]["digest"]
         self.assertEqual(state["tasks"]["craft"]["status"], "failed")
-        self.server.replies.append(author_reply("craft", self.plan))
-        state = self.invoke("resume", *self.api, "--retry", "craft")
+        state = self.invoke("resume", *self.api, "--local-compile", "--retry", "craft")
+        self.assertEqual(len(self.server.calls), 2)
         self.assertEqual(state["tasks"]["wood"]["digest"], original)
         self.assertEqual([len(state["tasks"][key]["attempts"]) for key in ("wood", "craft", "talk")], [2, 2, 1])
         self.assertEqual(state["release"]["checks"]["game"], "pending")
@@ -304,19 +300,20 @@ class ProjectTests(unittest.TestCase):
         for file in self.root.rglob("*.json"):
             self.assertNotIn(b"project-fixture-secret", file.read_bytes())
 
-    def test_missing_icon_and_service_failure_do_not_stop_local_task(self):
+    def test_missing_icon_and_prior_service_failure_do_not_stop_local_task(self):
         st = self.new(expected=1, with_icon=False, from_file=True)
         self.assertEqual(st["tasks"]["wood"]["status"], "waiting_input")
         self.assertEqual(st["tasks"]["talk"]["status"], "succeeded")
         self.assertFalse(self.server.calls)
-        self.invoke("asset", "--asset", f"icon={self.icon}")
-        self.server.replies.append(401)
-        st = self.invoke("resume", *self.api, expected=1)
-        self.assertEqual(st["service_error"]["kind"], "configuration")
-        self.invoke("resume", *self.api, expected=1)
-        self.assertEqual(len(self.server.calls), 1)
-        self.server.replies.extend([author_reply("wood", self.plan), author_reply("craft", self.plan)])
-        self.assertEqual(self.invoke("resume", *self.api, "--retry", "@service")["status"], "built")
+        st = self.invoke("asset", "--asset", f"icon={self.icon}")
+        # 旧项目已在 author 阶段耗尽额度。恢复时只需要本地编译。
+        st["service_error"] = {"kind": "budget", "message": "模型调用已达项目上限。"}
+        st["tasks"]["wood"].update(status="failed", kind="budget", attempts=[{"stage": "author", "status": "failed"}])
+        write_json(self.root / "project.json", st)
+        resumed = self.invoke("resume", "--retry", "@service")
+        self.assertEqual(resumed["status"], "built")
+        self.assertEqual(resumed["tasks"]["wood"]["attempts"][-1]["stage"], "compile")
+        self.assertFalse(self.server.calls)
 
     def test_resume_uses_pinned_review_and_drops_unverifiable_evidence(self):
         wood = self.plan["tasks"][0]
@@ -338,21 +335,21 @@ class ProjectTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"MOD_FACTORY_WIKI_DIR": str(self.root / "missing-index")}))
         (self.root / "wiki.json").write_text("tampered", encoding="utf-8")
         self.invoke("asset", "--asset", f"icon={self.icon}")
-        self.server.replies.append(author_reply("wood", self.plan))
-        self.assertEqual(self.invoke("resume", *self.api)["status"], "built")
-        wire = json.loads(self.server.calls[-1]["messages"][1]["content"])
-        self.assertEqual(wire["wiki_evidence"]["goals"][0]["sources"], known)
+        state = self.invoke("resume")
+        self.assertEqual(state["status"], "built")
+        evidence = read_json(self.root / state["tasks"]["wood"]["attempts"][-1]["directory"] / "wiki.json")
+        self.assertEqual(evidence["goals"][0]["sources"], known)
         record.write_bytes(b"tampered")
         replacement = self.root.parent / "replacement.png"
         replacement.write_bytes(placeholder())
         self.invoke("asset", "--asset", f"icon={replacement}")
-        self.server.replies.append(author_reply("wood", self.plan))
-        state = self.invoke("resume", *self.api)
+        state = self.invoke("resume")
         self.assertEqual(state["status"], "built")
         self.assertEqual(state["wiki"]["replay_mode"], "review_unavailable")
-        wire = json.loads(self.server.calls[-1]["messages"][1]["content"])
-        self.assertEqual(wire["wiki_evidence"]["goals"][0]["sources"], [])
-        self.assertEqual(wire["wiki_evidence"]["mode"], "review_unavailable")
+        evidence = read_json(self.root / state["tasks"]["wood"]["attempts"][-1]["directory"] / "wiki.json")
+        self.assertEqual(evidence["goals"][0]["sources"], [])
+        self.assertEqual(evidence["mode"], "review_unavailable")
+        self.assertEqual(len(self.server.calls), 3)
 
     def load_fish_case(self):
         self.request = (FIXTURE.parent / "requests/07-fish-shop.txt").read_text(encoding="utf-8").strip()
@@ -870,36 +867,105 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(row.get("AvailableStock"), stock)
 
     def test_deadline_and_uncommitted_output(self):
-        # 时限包含 Windows 子进程启动时间。只让故意延迟的模型请求超过时限。
-        deadline = 4
-        self.server.replies.append({"delay": 2 * deadline})
-        st = self.new("--task-timeout", deadline, expected=1, from_file=True)
-        self.assertEqual(len(self.server.calls), 1)
+        runner = subprocess.run
+
+        def timeout_once(cmd, **opts):
+            if json.loads(opts["input"])["task"] == "wood":
+                raise subprocess.TimeoutExpired(cmd, opts["timeout"])
+            return runner(cmd, **opts)
+
+        with patch("mod_factory.project.subprocess.run", side_effect=timeout_once):
+            st = self.new("--local-compile", "--task-timeout", 10, expected=1, from_file=True)
+        self.assertFalse(self.server.calls)
         self.assertEqual(st["tasks"]["wood"]["kind"], "deadline")
         self.assertEqual(st["tasks"]["talk"]["status"], "succeeded")
         directory = self.root / st["tasks"]["wood"]["attempts"][0]["directory"]
         write_json(directory / "fragment.json", {"changes": [], "files": {}})
         st["tasks"]["wood"]["status"] = "running"
         write_json(self.root / "project.json", st)
-        st = self.invoke("resume", *self.api, expected=1)
+        st = self.invoke("resume", *self.api, "--local-compile", expected=1)
         self.assertEqual(st["tasks"]["wood"]["status"], "interrupted")
         self.assertFalse(st["tasks"]["craft"]["attempts"])
-        self.server.replies.extend([author_reply("wood", self.plan), author_reply("craft", self.plan)])
-        st = self.invoke("resume", *self.api, "--retry", "wood")
+        st = self.invoke("resume", *self.api, "--local-compile", "--retry", "wood")
         self.assertNotEqual(st["tasks"]["wood"]["attempts"][-1]["directory"], directory.relative_to(self.root).as_posix())
         self.assertTrue(st["release"])
 
-    def test_shared_auth_error_pauses_only_model_work(self):
+    def test_only_explicit_project_endpoint_and_model_enable_author(self):
+        with patch.dict(os.environ, MOD_FACTORY_BASE_URL=self.api[1], MOD_FACTORY_MODEL=self.api[3]):
+            for operation in ("new", "resume"):
+                command = ["project", operation, "--project", str(self.root)]
+                if operation == "new":
+                    command.extend(["--request", self.request])
+                for flags in ([], self.api[:2], self.api[2:], self.api, [*self.api, "--local-compile"]):
+                    with self.subTest(operation=operation, flags=flags):
+                        args = cli.parse_args([*command, *flags])
+                        self.assertEqual((args.base_url, args.model), (self.api[1], self.api[3]))
+                        self.assertEqual(args.model_author, flags == self.api)
+
+    def test_explicit_author_error_can_resume_locally_with_environment_and_config(self):
+        self.server.replies.append(401)
+        st = self.new(from_file=True, expected=1)
+        self.assertEqual(st["tasks"]["wood"]["attempts"][0]["stage"], "author")
+        self.assertEqual(st["service_error"]["kind"], "configuration")
+        write_json(cli.MODEL_CONFIG, {"url": self.api[1], "model": self.api[3]})
+        with patch.dict(os.environ, MOD_FACTORY_BASE_URL=self.api[1], MOD_FACTORY_MODEL=self.api[3]):
+            st = self.invoke("resume", "--retry", "@service")
+        self.assertEqual(st["status"], "built")
+        self.assertEqual(st["tasks"]["wood"]["attempts"][-1]["stage"], "compile")
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_item_recipe_and_skin_compile_without_sending_model_credentials(self):
         self.request += "给金枪鱼换图。"
         self.plan["tasks"].append(task("tuna", "skin", {"name": "金枪鱼", "description": "换图。",
                                       "target_id": "tuna"}, "给金枪鱼换图。", icon="icon"))
         self.server.replies.append(401)
-        st = self.new(expected=1, from_file=True)
-        self.assertEqual(st["tasks"]["talk"]["status"], "succeeded")
-        self.assertEqual(st["tasks"]["tuna"]["status"], "blocked")
-        self.assertEqual(st["tasks"]["tuna"]["attempts"], [])
-        self.assertEqual(st["tasks"]["craft"]["root_causes"], ["wood"])
+        with patch("mod_factory.project.subprocess.run", wraps=subprocess.run) as send:
+            st = self.new("--local-compile", from_file=True)
+        self.assertEqual(st["status"], "built")
+        self.assertEqual(send.call_count, 4)
+        for call in send.call_args_list:
+            self.assertIsNone(json.loads(call.kwargs["input"]).get("provider"))
+            self.assertNotIn("MOD_FACTORY_API_KEY", call.kwargs["env"])
+        self.assertFalse(self.server.calls)
+        self.assertTrue(all(t["attempts"][0]["stage"] == "compile" for t in st["tasks"].values()))
+        with ZipFile(self.root / st["release"]["zip"]) as z:
+            changes = json.loads(z.read(f"[CP] {MOD}/content.json"))["Changes"]
+            skin, = [p for p in changes if p["Action"] == "EditImage"]
+            self.assertEqual(skin["Target"], "Maps/springobjects")
+            self.assertEqual(z.read(f"[CP] {MOD}/" + skin["FromFile"]), self.icon.read_bytes())
+
+    def test_two_skins_share_an_atlas_but_cannot_replace_the_same_tile(self):
+        self.request = "金枪鱼换图。河豚换图。"
+        self.plan = {"tasks": [], "uncovered": []}
+        for key, name in (("tuna", "金枪鱼"), ("pufferfish", "河豚")):
+            spec = {"name": name, "description": "换图。", "target_id": key}
+            self.plan["tasks"].append(task(key, "skin", spec, name + "换图。", icon=key))
+        duplicate = copy.deepcopy(self.plan)
+        duplicate["tasks"][1]["spec"]["target_id"] = "tuna"
+        with self.assertRaisesRegex(ValueError, "写入冲突"):
+            checked_assignments(duplicate, self.request, MOD)
+        second = self.root.parent / "other.png"
+        second.write_bytes(placeholder())
+        st = self.new("--local-compile", "--asset", f"tuna={self.icon}", "--asset", f"pufferfish={second}",
+                      with_icon=False, from_file=True)
+        self.assertEqual(st["release"]["archive_audit"]["status"], "passed")
+        with ZipFile(self.root / st["release"]["zip"]) as z:
+            prefix = f"[CP] {MOD}/"
+            changes = json.loads(z.read(prefix + "content.json"))["Changes"]
+            self.assertEqual(len(changes), 2)
+            images = {p["ToArea"]["X"]: z.read(prefix + p["FromFile"]) for p in changes}
+            self.assertEqual(images, {160: self.icon.read_bytes(), 128: second.read_bytes()})
+        self.assertFalse(self.server.calls)
+
+    def test_auth_failure_before_planning_still_requires_manual_recovery(self):
+        self.server.replies.extend([401, project_intent(self.plan), self.plan])
+        st = self.new(expected=1)
+        self.assertEqual(st["service_error"]["kind"], "configuration")
+        self.invoke("resume", *self.api, expected=1)
         self.assertEqual(len(self.server.calls), 1)
+        st = self.invoke("resume", *self.api, "--local-compile", "--retry", "@service")
+        self.assertEqual(st["status"], "built")
+        self.assertEqual(len(self.server.calls), 3)
 
     def test_clarification_and_uncovered_goal_preserved(self):
         self.request = "给潘妮添加周一四心对白。"
@@ -946,6 +1012,7 @@ class ProjectTests(unittest.TestCase):
         for key, module in MODULES.items():
             with self.subTest(module=key):
                 c = contract(module)
+                self.assertEqual(c["mode"], "compiled")
                 self.assertTrue(c["scope"] and (c["write_targets"] or c["companion"]))
                 if hasattr(module, "compile"):
                     spec = {"name": key, "description": key, **module.example}
